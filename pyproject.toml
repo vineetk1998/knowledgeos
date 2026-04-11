@@ -1,0 +1,29 @@
+[project]
+name = "knowledgeos"
+version = "0.1.0"
+description = "Personal activity journal and context engine for macOS"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pyobjc-framework-Cocoa",
+    "pyobjc-framework-Quartz",
+    "rumps",
+    "pynput",
+    "mss",
+    "pyyaml",
+    "flask",
+    "youtube-transcript-api",
+    "trafilatura",
+    "ocrmac",
+]
+
+[project.scripts]
+knowledgeos = "knowledgeos.app:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest",
+]

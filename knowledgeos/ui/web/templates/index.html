@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KnowledgeOS</title>
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <!-- Header -->
+    <header id="header">
+        <h1>KnowledgeOS</h1>
+        <div class="header-controls">
+            <div class="search-box">
+                <input type="text" id="search-input" placeholder="Search activities..." autocomplete="off">
+                <button id="search-clear" class="hidden" aria-label="Clear search">&#10005;</button>
+            </div>
+            <div class="date-nav">
+                <button id="date-prev" aria-label="Previous day">&#8249;</button>
+                <button id="date-display" aria-label="Select date"></button>
+                <button id="date-next" aria-label="Next day">&#8250;</button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Date dropdown (hidden by default) -->
+    <div id="date-dropdown" class="hidden">
+        <ul id="date-list"></ul>
+    </div>
+
+    <!-- Main content wrapper (holds timeline + overlays) -->
+    <div id="main-content">
+        <!-- Main timeline container -->
+        <div id="timeline-container">
+            <!-- Corner cell (top-left) -->
+            <div id="timeline-corner">
+                <span class="col-label">Activity</span>
+                <span class="col-label col-label--right">Time</span>
+            </div>
+
+            <!-- Time axis (top, scrolls horizontally with swimlane) -->
+            <div id="time-axis"></div>
+
+            <!-- Activity labels (left sidebar, scrolls vertically with swimlane) -->
+            <div id="activity-labels"></div>
+
+            <!-- Main swimlane area (scrolls both directions) -->
+            <div id="swimlane-area"></div>
+        </div>
+
+        <!-- Search results (replaces timeline when searching) -->
+        <div id="search-results" class="hidden">
+            <div id="search-results-header"></div>
+            <div id="search-results-list"></div>
+        </div>
+
+        <!-- States -->
+        <div id="loading" class="state-overlay">
+            <div class="loading-spinner"></div>
+            <span>Loading...</span>
+        </div>
+        <div id="empty-state" class="state-overlay hidden">
+            <p class="empty-icon">&#128337;</p>
+            <p class="empty-text">No activity recorded for this date</p>
+        </div>
+    </div>
+    <div id="error-banner" class="hidden">
+        <span id="error-message"></span>
+        <button id="error-dismiss" aria-label="Dismiss error">&#10005;</button>
+    </div>
+
+    <!-- Detail panel (bottom, hidden by default) -->
+    <aside id="detail-panel" class="hidden">
+        <div class="detail-header">
+            <h3 id="detail-title"></h3>
+            <button id="detail-close" aria-label="Close detail panel">&#10005;</button>
+        </div>
+        <div id="detail-content"></div>
+    </aside>
+
+    <script src="/static/timeline.js"></script>
+</body>
+</html>
