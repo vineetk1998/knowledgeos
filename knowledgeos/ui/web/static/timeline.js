@@ -489,10 +489,20 @@ function renderSwimlane() {
 
     $swimlaneBars.appendChild(barsInner);
 
-    // Scroll sync
+    // Scroll sync (bidirectional)
+    let syncing = false;
     $swimlaneBars.onscroll = () => {
+        if (syncing) return;
+        syncing = true;
         $swimlaneTimeAxis.scrollLeft = $swimlaneBars.scrollLeft;
         $swimlaneLabels.scrollTop = $swimlaneBars.scrollTop;
+        syncing = false;
+    };
+    $swimlaneLabels.onscroll = () => {
+        if (syncing) return;
+        syncing = true;
+        $swimlaneBars.scrollTop = $swimlaneLabels.scrollTop;
+        syncing = false;
     };
 }
 
