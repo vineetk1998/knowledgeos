@@ -3,7 +3,7 @@
 'use strict';
 
 // === Config ===
-const ROW_HEIGHT = 24;
+const ROW_HEIGHT = 36;
 const MIN_BRUSH_FRAC = 0.02; // min 2% of ribbon width
 
 // === Color map ===

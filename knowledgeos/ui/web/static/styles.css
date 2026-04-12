@@ -15,7 +15,7 @@
     --color-accent: #4ecdc4;
     --header-height: 52px;
     --ribbon-height: 36px;
-    --row-height: 24px;
+    --row-height: 36px;
     --label-width: 200px;
     --time-axis-height: 24px;
     --radius-sm: 3px;
@@ -175,12 +175,12 @@ body {
 }
 #swimlane-labels .label-row:nth-child(even) { background: rgba(255,255,255,0.015); }
 #swimlane-labels .label-row:hover { background: rgba(255,255,255,0.04); }
-.label-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.label-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .label-text {
-    flex: 1; font-size: 10px; color: var(--text-secondary);
+    flex: 1; font-size: 12px; color: var(--text-secondary);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.label-dur { font-size: 9px; color: var(--text-muted); flex-shrink: 0; }
+.label-dur { font-size: 10px; color: var(--text-muted); flex-shrink: 0; }
 
 /* Hierarchical grouping: chevron and child rows */
 .label-chevron {
@@ -189,8 +189,8 @@ body {
 }
 .label-chevron.expanded { transform: rotate(90deg); }
 .label-row.child-row { padding-left: 28px; }
-.label-row.child-row .label-text { font-size: 9px; color: var(--text-muted); }
-.label-row.child-row .label-dot { width: 4px; height: 4px; }
+.label-row.child-row .label-text { font-size: 10px; color: var(--text-muted); }
+.label-row.child-row .label-dot { width: 6px; height: 6px; }
 
 #swimlane-bars {
     grid-column: 2; grid-row: 2;
@@ -202,7 +202,7 @@ body {
 }
 #swimlane-bars .bar-row:nth-child(even) { background: rgba(255,255,255,0.015); }
 .segment-bar {
-    position: absolute; top: 3px; height: 18px; border-radius: 2px;
+    position: absolute; top: 5px; height: 26px; border-radius: 3px;
     cursor: pointer; min-width: 3px; opacity: 0.75;
     transition: opacity var(--transition-fast);
 }
