@@ -1,874 +1,691 @@
-// KnowledgeOS Timeline UI — Swimlane / Gantt-style
-// Vanilla JavaScript, no frameworks
-
+// KnowledgeOS Timeline UI — Option C: Ribbon + Swimlane
 (function () {
-    'use strict';
+'use strict';
 
-    // =========================================================================
-    // Config
-    // =========================================================================
-    const PIXELS_PER_MINUTE = 2;   // 120px per hour
-    const MIN_BAR_WIDTH = 4;
-    const ROW_HEIGHT = 40;         // must match CSS --row-height
+// === Config ===
+const ROW_HEIGHT = 24;
+const MIN_BRUSH_FRAC = 0.02; // min 2% of ribbon width
 
-    // =========================================================================
-    // State
-    // =========================================================================
-    let currentDate = new Date().toISOString().slice(0, 10);
-    let timelineData = null;       // full response from /api/timeline
-    let selectedActivityId = null;
-    let availableDates = [];
-    let searchMode = false;
-    let debounceTimer = null;
-    let nowLineTimer = null;
+// === Color map ===
+const COLORS = {
+    browser: '#4ecdc4', ide: '#ff6b6b', communication: '#ffd93d',
+    idle: '#6c757d', other: '#a29bfe',
+};
 
-    // =========================================================================
-    // DOM refs (set in init)
-    // =========================================================================
-    let $header, $searchInput, $searchClear;
-    let $datePrev, $dateNext, $dateDisplay;
-    let $dateDropdown, $dateList;
-    let $timelineContainer, $timelineCorner, $timeAxis, $activityLabels, $swimlaneArea;
-    let $searchResults, $searchResultsHeader, $searchResultsList;
-    let $loading, $emptyState, $errorBanner, $errorMessage, $errorDismiss;
-    let $detailPanel, $detailTitle, $detailContent, $detailClose;
+// === State ===
+let currentDate = new Date().toISOString().slice(0, 10);
+let timelineData = null;
+let flatSegments = [];
+let availableDates = [];
+let brushLeft = 0;   // fraction 0-1
+let brushRight = 1;  // fraction 0-1
+let selectedActivityId = null;
+let searchMode = false;
+let debounceTimer = null;
+let nowTimer = null;
 
-    // =========================================================================
-    // Init
-    // =========================================================================
-    document.addEventListener('DOMContentLoaded', function () {
-        cacheDOMRefs();
-        setupEventListeners();
-        updateDateDisplay();
-        fetchDates();
-        fetchTimeline(currentDate);
+// === DOM ===
+const $ = id => document.getElementById(id);
+const $header = $('header');
+const $searchInput = $('search-input');
+const $searchClear = $('search-clear');
+const $datePrev = $('date-prev');
+const $dateNext = $('date-next');
+const $dateDisplay = $('date-display');
+const $dateDropdown = $('date-dropdown');
+const $dateList = $('date-list');
+const $searchResults = $('search-results');
+const $searchResultsHeader = $('search-results-header');
+const $searchResultsList = $('search-results-list');
+const $ribbonTimeLabels = $('ribbon-time-labels');
+const $ribbonWrapper = $('ribbon-wrapper');
+const $ribbonCanvas = $('ribbon-canvas');
+const $brush = $('brush');
+const $dimLeft = $('ribbon-dim-left');
+const $dimRight = $('ribbon-dim-right');
+const $swimlaneCorner = $('swimlane-corner');
+const $swimlaneTimeAxis = $('swimlane-time-axis');
+const $swimlaneLabels = $('swimlane-labels');
+const $swimlaneBars = $('swimlane-bars');
+const $loading = $('loading');
+const $emptyState = $('empty-state');
+const $errorBanner = $('error-banner');
+const $errorMessage = $('error-message');
+const $errorDismiss = $('error-dismiss');
+const $tooltip = $('tooltip');
+const $detailPanel = $('detail-panel');
+const $detailTitle = $('detail-title');
+const $detailClose = $('detail-close');
+const $detailContent = $('detail-content');
+
+// === Helpers ===
+function esc(s) {
+    const d = document.createElement('div');
+    d.textContent = s || '';
+    return d.innerHTML;
+}
+function parseTime(iso) { return new Date(iso); }
+function timeToMinutes(d) { return d.getHours() * 60 + d.getMinutes(); }
+function parseHHMM(s) { const [h, m] = s.split(':').map(Number); return h * 60 + m; }
+function formatHHMM(mins) {
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+function formatTime(iso) {
+    return parseTime(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+function formatDuration(sec) {
+    if (sec < 60) return '<1m';
+    const m = Math.floor(sec / 60);
+    if (m < 60) return m + 'm';
+    const h = Math.floor(m / 60), rm = m % 60;
+    return rm ? `${h}h ${rm}m` : `${h}h`;
+}
+function segColor(cat) { return COLORS[cat] || COLORS.other; }
+
+// === API ===
+async function apiFetch(url) {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return resp.json();
+}
+function showError(msg) {
+    $errorMessage.textContent = msg;
+    $errorBanner.classList.remove('hidden');
+}
+
+// === Init ===
+document.addEventListener('DOMContentLoaded', () => {
+    fetchDates();
+    fetchTimeline(currentDate);
+    setupEvents();
+});
+
+async function fetchDates() {
+    try {
+        const data = await apiFetch('/api/dates');
+        availableDates = data.dates || [];
+    } catch (e) { showError('Failed to load dates'); }
+}
+
+async function fetchTimeline(date) {
+    currentDate = date;
+    $dateDisplay.textContent = formatDateDisplay(date);
+    $loading.classList.remove('hidden');
+    $emptyState.classList.add('hidden');
+    exitSearch();
+    closeDetail();
+    try {
+        const data = await apiFetch(`/api/timeline?date=${date}`);
+        timelineData = data;
+        flatSegments = flattenSegments(data.activities || []);
+        brushLeft = 0; brushRight = 1;
+        $loading.classList.add('hidden');
+        if (!data.activities || data.activities.length === 0) {
+            $emptyState.classList.remove('hidden');
+            clearRibbon(); clearSwimlane();
+        } else {
+            renderAll();
+        }
+    } catch (e) {
+        $loading.classList.add('hidden');
+        showError('Failed to load timeline');
+    }
+}
+
+function formatDateDisplay(d) {
+    const dt = new Date(d + 'T12:00:00');
+    return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+// === Flatten activities into sequential segments for the ribbon ===
+function flattenSegments(activities) {
+    const segs = [];
+    for (const act of activities) {
+        for (const seg of act.segments) {
+            segs.push({ ...seg, category: act.category, label: act.label, activityId: act.id });
+        }
+    }
+    segs.sort((a, b) => a.start_time.localeCompare(b.start_time));
+    return segs;
+}
+
+// === Render everything ===
+function renderAll() {
+    renderRibbon();
+    updateBrushDOM();
+    renderSwimlane();
+    updateNowLine();
+}
+
+// === RIBBON ===
+function renderRibbon() {
+    if (!timelineData) return;
+    const { time_range } = timelineData;
+    const startMin = parseHHMM(time_range.start);
+    const endMin = parseHHMM(time_range.end);
+    const totalMin = endMin - startMin || 1;
+    const wrapperW = $ribbonWrapper.clientWidth;
+
+    // Time labels
+    $ribbonTimeLabels.innerHTML = '';
+    const hourStart = Math.ceil(startMin / 60) * 60;
+    for (let m = hourStart; m <= endMin; m += 60) {
+        const frac = (m - startMin) / totalMin;
+        const span = document.createElement('span');
+        span.style.left = (frac * 100) + '%';
+        span.textContent = formatHHMM(m);
+        $ribbonTimeLabels.appendChild(span);
+    }
+
+    // Canvas
+    const canvas = $ribbonCanvas;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = wrapperW * dpr;
+    canvas.height = 36 * dpr;
+    canvas.style.width = wrapperW + 'px';
+    canvas.style.height = '36px';
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, wrapperW, 36);
+
+    for (const seg of flatSegments) {
+        const s = timeToMinutes(parseTime(seg.start_time));
+        const e = seg.end_time ? timeToMinutes(parseTime(seg.end_time)) : s + 1;
+        const x = ((s - startMin) / totalMin) * wrapperW;
+        const w = Math.max(((e - s) / totalMin) * wrapperW, 1);
+        ctx.fillStyle = segColor(seg.category);
+        ctx.globalAlpha = seg.category === 'idle' ? 0.35 : 0.75;
+        ctx.beginPath();
+        ctx.roundRect(x + 0.5, 1, Math.max(w - 1, 1), 34, 2);
+        ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+}
+
+function clearRibbon() {
+    $ribbonTimeLabels.innerHTML = '';
+    const ctx = $ribbonCanvas.getContext('2d');
+    ctx.clearRect(0, 0, $ribbonCanvas.width, $ribbonCanvas.height);
+    $dimLeft.style.width = '0';
+    $dimRight.style.width = '0';
+    $brush.style.left = '0';
+    $brush.style.width = '100%';
+}
+
+// === BRUSH ===
+function updateBrushDOM() {
+    const pctL = brushLeft * 100, pctR = brushRight * 100;
+    $brush.style.left = pctL + '%';
+    $brush.style.width = (pctR - pctL) + '%';
+    $dimLeft.style.width = pctL + '%';
+    $dimRight.style.width = (100 - pctR) + '%';
+}
+
+function initBrush() {
+    let dragging = null; // 'move' | 'left' | 'right'
+    let startX = 0, origL = 0, origR = 0;
+    const wrapperRect = () => $ribbonWrapper.getBoundingClientRect();
+
+    function toFrac(clientX) {
+        const rect = wrapperRect();
+        return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    }
+
+    // Handles
+    $brush.querySelector('.brush-handle-left').addEventListener('pointerdown', e => {
+        e.stopPropagation(); e.preventDefault();
+        dragging = 'left'; startX = e.clientX; origL = brushLeft; origR = brushRight;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', onUp);
+    });
+    $brush.querySelector('.brush-handle-right').addEventListener('pointerdown', e => {
+        e.stopPropagation(); e.preventDefault();
+        dragging = 'right'; startX = e.clientX; origL = brushLeft; origR = brushRight;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', onUp);
+    });
+    // Middle drag
+    $brush.addEventListener('pointerdown', e => {
+        if (dragging) return;
+        e.preventDefault();
+        dragging = 'move'; startX = e.clientX; origL = brushLeft; origR = brushRight;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', onUp);
     });
 
-    function cacheDOMRefs() {
-        $header = document.getElementById('header');
-        $searchInput = document.getElementById('search-input');
-        $searchClear = document.getElementById('search-clear');
-        $datePrev = document.getElementById('date-prev');
-        $dateNext = document.getElementById('date-next');
-        $dateDisplay = document.getElementById('date-display');
-        $dateDropdown = document.getElementById('date-dropdown');
-        $dateList = document.getElementById('date-list');
-        $timelineContainer = document.getElementById('timeline-container');
-        $timelineCorner = document.getElementById('timeline-corner');
-        $timeAxis = document.getElementById('time-axis');
-        $activityLabels = document.getElementById('activity-labels');
-        $swimlaneArea = document.getElementById('swimlane-area');
-        $searchResults = document.getElementById('search-results');
-        $searchResultsHeader = document.getElementById('search-results-header');
-        $searchResultsList = document.getElementById('search-results-list');
-        $loading = document.getElementById('loading');
-        $emptyState = document.getElementById('empty-state');
-        $errorBanner = document.getElementById('error-banner');
-        $errorMessage = document.getElementById('error-message');
-        $errorDismiss = document.getElementById('error-dismiss');
-        $detailPanel = document.getElementById('detail-panel');
-        $detailTitle = document.getElementById('detail-title');
-        $detailContent = document.getElementById('detail-content');
-        $detailClose = document.getElementById('detail-close');
+    function onMove(e) {
+        const rect = wrapperRect();
+        const dx = (e.clientX - startX) / rect.width;
+        if (dragging === 'left') {
+            brushLeft = Math.max(0, Math.min(origL + dx, brushRight - MIN_BRUSH_FRAC));
+        } else if (dragging === 'right') {
+            brushRight = Math.max(brushLeft + MIN_BRUSH_FRAC, Math.min(1, origR + dx));
+        } else if (dragging === 'move') {
+            const span = origR - origL;
+            let newL = origL + dx, newR = origR + dx;
+            if (newL < 0) { newL = 0; newR = span; }
+            if (newR > 1) { newR = 1; newL = 1 - span; }
+            brushLeft = newL; brushRight = newR;
+        }
+        updateBrushDOM();
+        debouncedSwimlane();
     }
 
-    // =========================================================================
-    // Event listeners
-    // =========================================================================
-    function setupEventListeners() {
-        $datePrev.addEventListener('click', function () { navigateDate(-1); });
-        $dateNext.addEventListener('click', function () { navigateDate(1); });
-        $dateDisplay.addEventListener('click', toggleDateDropdown);
-        $detailClose.addEventListener('click', closeDetail);
-        $searchInput.addEventListener('input', handleSearchInput);
-        $searchClear.addEventListener('click', clearSearch);
-        $errorDismiss.addEventListener('click', hideError);
+    function onUp() {
+        dragging = null;
+        document.removeEventListener('pointermove', onMove);
+        document.removeEventListener('pointerup', onUp);
+        renderSwimlane();
+    }
 
-        // Close dropdown on outside click
-        document.addEventListener('click', function (e) {
-            if (!$dateDropdown.classList.contains('hidden') &&
-                !$dateDropdown.contains(e.target) &&
-                e.target !== $dateDisplay) {
-                closeDateDropdown();
-            }
+    // Double-click to reset
+    $ribbonWrapper.addEventListener('dblclick', () => {
+        brushLeft = 0; brushRight = 1;
+        updateBrushDOM(); renderSwimlane();
+    });
+
+    // Click outside brush to center on click
+    $ribbonWrapper.addEventListener('pointerdown', e => {
+        if (e.target === $brush || $brush.contains(e.target)) return;
+        const frac = toFrac(e.clientX);
+        const span = brushRight - brushLeft;
+        let newL = frac - span / 2, newR = frac + span / 2;
+        if (newL < 0) { newL = 0; newR = span; }
+        if (newR > 1) { newR = 1; newL = 1 - span; }
+        brushLeft = newL; brushRight = newR;
+        updateBrushDOM(); renderSwimlane();
+    });
+
+    // Mouse wheel zoom on swimlane or ribbon
+    function wheelZoom(e) {
+        e.preventDefault();
+        const rect = wrapperRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const span = brushRight - brushLeft;
+        const factor = e.deltaY > 0 ? 1.15 : 0.87;
+        let newSpan = Math.max(MIN_BRUSH_FRAC, Math.min(1, span * factor));
+        const center = brushLeft + (frac - brushLeft) / (1); // keep cursor anchored
+        let newL = frac - (frac - brushLeft) * (newSpan / span);
+        let newR = newL + newSpan;
+        if (newL < 0) { newL = 0; newR = newSpan; }
+        if (newR > 1) { newR = 1; newL = 1 - newSpan; }
+        brushLeft = newL; brushRight = newR;
+        updateBrushDOM(); debouncedSwimlane();
+    }
+    $ribbonWrapper.addEventListener('wheel', wheelZoom, { passive: false });
+    $('swimlane-bars').addEventListener('wheel', e => {
+        if (e.ctrlKey || e.metaKey) return; // let browser handle pinch
+        wheelZoom(e);
+    }, { passive: false });
+}
+
+let swimlaneDebounce = null;
+function debouncedSwimlane() {
+    clearTimeout(swimlaneDebounce);
+    swimlaneDebounce = setTimeout(renderSwimlane, 30);
+}
+
+// === SWIMLANE ===
+function renderSwimlane() {
+    if (!timelineData || !timelineData.activities.length) { clearSwimlane(); return; }
+    const { time_range, activities } = timelineData;
+    const rangeStartMin = parseHHMM(time_range.start);
+    const rangeEndMin = parseHHMM(time_range.end);
+    const totalRangeMin = rangeEndMin - rangeStartMin || 1;
+
+    // Brush selects a sub-range
+    const viewStartMin = rangeStartMin + brushLeft * totalRangeMin;
+    const viewEndMin = rangeStartMin + brushRight * totalRangeMin;
+    const viewSpanMin = viewEndMin - viewStartMin || 1;
+
+    // Filter activities that have segments in view
+    const visibleActivities = [];
+    for (const act of activities) {
+        const visSegs = act.segments.filter(seg => {
+            const s = timeToMinutes(parseTime(seg.start_time));
+            const e = seg.end_time ? timeToMinutes(parseTime(seg.end_time)) : s + 1;
+            return e > viewStartMin && s < viewEndMin;
         });
-
-        // Keyboard shortcuts
-        document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape') {
-                if (!$detailPanel.classList.contains('hidden')) {
-                    closeDetail();
-                } else if (!$dateDropdown.classList.contains('hidden')) {
-                    closeDateDropdown();
-                } else if ($searchInput.value) {
-                    clearSearch();
-                }
-            }
-            // Ctrl/Cmd+K focuses search
-            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-                e.preventDefault();
-                $searchInput.focus();
-                $searchInput.select();
-            }
-            // Arrow keys navigate dates (only when search not focused)
-            if (document.activeElement !== $searchInput && !searchMode) {
-                if (e.key === 'ArrowLeft') navigateDate(-1);
-                if (e.key === 'ArrowRight') navigateDate(1);
-            }
-        });
+        if (visSegs.length > 0) visibleActivities.push({ ...act, visibleSegments: visSegs });
     }
 
-    // =========================================================================
-    // API
-    // =========================================================================
-    async function apiFetch(url) {
-        var resp = await fetch(url);
-        if (!resp.ok) {
-            throw new Error('API error: ' + resp.status + ' ' + resp.statusText);
+    // Time axis
+    renderSwimlaneTimeAxis(viewStartMin, viewEndMin, viewSpanMin);
+
+    // Labels
+    $swimlaneLabels.innerHTML = '';
+    const labelsInner = document.createElement('div');
+    labelsInner.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
+    for (const act of visibleActivities) {
+        const row = document.createElement('div');
+        row.className = 'label-row';
+        row.title = act.label;
+        row.dataset.actId = act.id;
+        row.innerHTML = `<span class="label-dot" style="background:${esc(segColor(act.category))}"></span>` +
+            `<span class="label-text">${esc(act.label)}</span>` +
+            `<span class="label-dur">${formatDuration(act.total_duration_seconds)}</span>`;
+        labelsInner.appendChild(row);
+    }
+    $swimlaneLabels.appendChild(labelsInner);
+
+    // Bars
+    const barsW = $swimlaneBars.clientWidth;
+    $swimlaneBars.innerHTML = '';
+    const barsInner = document.createElement('div');
+    barsInner.style.position = 'relative';
+    barsInner.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
+    barsInner.style.width = '100%';
+
+    // Grid lines
+    const tickInterval = pickTickInterval(viewSpanMin);
+    const firstTick = Math.ceil(viewStartMin / tickInterval) * tickInterval;
+    for (let m = firstTick; m <= viewEndMin; m += tickInterval) {
+        const pct = ((m - viewStartMin) / viewSpanMin) * 100;
+        const line = document.createElement('div');
+        line.className = 'bar-gridline';
+        line.style.left = pct + '%';
+        line.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
+        barsInner.appendChild(line);
+    }
+
+    // Segment bars
+    visibleActivities.forEach((act, rowIdx) => {
+        const rowDiv = document.createElement('div');
+        rowDiv.className = 'bar-row';
+        for (const seg of act.visibleSegments) {
+            const s = timeToMinutes(parseTime(seg.start_time));
+            const e = seg.end_time ? timeToMinutes(parseTime(seg.end_time)) : s + 1;
+            const clampedS = Math.max(s, viewStartMin);
+            const clampedE = Math.min(e, viewEndMin);
+            const leftPct = ((clampedS - viewStartMin) / viewSpanMin) * 100;
+            const widthPct = ((clampedE - clampedS) / viewSpanMin) * 100;
+            const bar = document.createElement('div');
+            bar.className = 'segment-bar' + (act.id === selectedActivityId ? ' selected' : '');
+            bar.style.left = leftPct + '%';
+            bar.style.width = Math.max(widthPct, 0.3) + '%';
+            bar.style.background = segColor(act.category);
+            bar.dataset.actId = act.id;
+            bar.dataset.segId = seg.id;
+            bar.dataset.tip = `${esc(act.label)}\n${formatTime(seg.start_time)}–${seg.end_time ? formatTime(seg.end_time) : 'ongoing'}`;
+            rowDiv.appendChild(bar);
         }
-        return resp.json();
-    }
+        rowDiv.style.top = (rowIdx * ROW_HEIGHT) + 'px';
+        rowDiv.style.position = 'absolute';
+        rowDiv.style.width = '100%';
+        barsInner.appendChild(rowDiv);
+    });
 
-    async function fetchDates() {
-        try {
-            var data = await apiFetch('/api/dates');
-            availableDates = data.dates || [];
-        } catch (err) {
-            // Non-critical: date dropdown just won't have entries
-            availableDates = [];
-        }
-    }
-
-    async function fetchTimeline(date) {
-        showLoading(true);
-        hideError();
-        closeDetail();
-        exitSearchMode();
-
-        try {
-            var data = await apiFetch('/api/timeline?date=' + encodeURIComponent(date));
-            timelineData = data;
-        } catch (err) {
-            showError('Could not load timeline: ' + err.message);
-            timelineData = null;
-        }
-
-        showLoading(false);
-        renderTimeline();
-    }
-
-    async function fetchSegmentDetail(id) {
-        try {
-            var data = await apiFetch('/api/segments/' + id);
-            return data.segment || data;
-        } catch (err) {
-            showError('Could not load detail: ' + err.message);
-            return null;
-        }
-    }
-
-    async function fetchSearch(query) {
-        showLoading(true);
-        hideError();
-        closeDetail();
-
-        try {
-            var data = await apiFetch('/api/search?q=' + encodeURIComponent(query));
-            return data.results || [];
-        } catch (err) {
-            showError('Search failed: ' + err.message);
-            return [];
-        } finally {
-            showLoading(false);
+    // Now line
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    if (currentDate === todayStr) {
+        const nowMin = now.getHours() * 60 + now.getMinutes();
+        if (nowMin >= viewStartMin && nowMin <= viewEndMin) {
+            const pct = ((nowMin - viewStartMin) / viewSpanMin) * 100;
+            const nowLine = document.createElement('div');
+            nowLine.className = 'now-line';
+            nowLine.style.left = pct + '%';
+            nowLine.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
+            barsInner.appendChild(nowLine);
+            const dot = document.createElement('div');
+            dot.className = 'now-dot';
+            dot.style.left = pct + '%';
+            dot.style.top = '0';
+            barsInner.appendChild(dot);
         }
     }
 
-    // =========================================================================
-    // Rendering — Timeline
-    // =========================================================================
-    function renderTimeline() {
-        clearNowLineTimer();
+    $swimlaneBars.appendChild(barsInner);
 
-        if (!timelineData || !timelineData.activities || timelineData.activities.length === 0) {
-            $timeAxis.innerHTML = '';
-            $activityLabels.innerHTML = '';
-            $swimlaneArea.innerHTML = '';
-            showEmpty(true);
-            return;
+    // Scroll sync
+    $swimlaneBars.onscroll = () => {
+        $swimlaneTimeAxis.scrollLeft = $swimlaneBars.scrollLeft;
+        $swimlaneLabels.scrollTop = $swimlaneBars.scrollTop;
+    };
+}
+
+function renderSwimlaneTimeAxis(startMin, endMin, spanMin) {
+    $swimlaneTimeAxis.innerHTML = '';
+    const interval = pickTickInterval(spanMin);
+    const firstTick = Math.ceil(startMin / interval) * interval;
+    const container = document.createElement('div');
+    container.style.position = 'relative';
+    container.style.height = '100%';
+    for (let m = firstTick; m <= endMin; m += interval) {
+        const pct = ((m - startMin) / spanMin) * 100;
+        const tick = document.createElement('div');
+        tick.className = 'tick';
+        tick.style.left = pct + '%';
+        container.appendChild(tick);
+        const label = document.createElement('span');
+        label.className = 'tick-label';
+        label.style.left = pct + '%';
+        label.textContent = formatHHMM(m);
+        container.appendChild(label);
+    }
+    $swimlaneTimeAxis.appendChild(container);
+}
+
+function pickTickInterval(spanMin) {
+    if (spanMin > 600) return 60;
+    if (spanMin > 240) return 30;
+    if (spanMin > 90) return 15;
+    if (spanMin > 30) return 5;
+    return 1;
+}
+
+function clearSwimlane() {
+    $swimlaneLabels.innerHTML = '';
+    $swimlaneBars.innerHTML = '';
+    $swimlaneTimeAxis.innerHTML = '';
+}
+
+function updateNowLine() {
+    clearInterval(nowTimer);
+    nowTimer = setInterval(() => {
+        if (currentDate === new Date().toISOString().slice(0, 10)) renderSwimlane();
+    }, 60000);
+}
+
+// === Detail Panel ===
+function showDetail(activityId) {
+    if (!timelineData) return;
+    const act = timelineData.activities.find(a => a.id === activityId);
+    if (!act) return;
+    selectedActivityId = activityId;
+    highlightSelected();
+
+    $detailTitle.textContent = act.label;
+    let html = `<div class="detail-row"><span class="detail-label">App:</span> ${esc(act.app_name)} &middot; ${esc(act.category)}</div>`;
+
+    // Time periods
+    const periods = act.segments.map(s =>
+        formatTime(s.start_time) + '–' + (s.end_time ? formatTime(s.end_time) : 'ongoing')
+    ).join(', ');
+    html += `<div class="detail-row"><span class="detail-label">Visited:</span> ${esc(periods)} &middot; Total: ${formatDuration(act.total_duration_seconds)}</div>`;
+
+    // Extraction
+    if (act.extraction) {
+        const ext = act.extraction;
+        html += `<div class="detail-row"><span class="detail-label">Content:</span> ${esc(ext.content_type)} &middot; ${esc(ext.extraction_status)}</div>`;
+        if (ext.body) {
+            const preview = ext.body.length > 500 ? ext.body.slice(0, 500) + '...' : ext.body;
+            html += `<div class="detail-body">${esc(preview)}</div>`;
         }
-
-        showEmpty(false);
-
-        var activities = timelineData.activities;
-        var timeRange = timelineData.time_range;
-        var startMin = parseTimeToMinutes(timeRange.start);
-        var endMin = parseTimeToMinutes(timeRange.end);
-
-        // Add small padding: round start down to previous hour, end up to next hour
-        startMin = Math.floor(startMin / 60) * 60;
-        endMin = Math.ceil(endMin / 60) * 60;
-
-        var totalMinutes = endMin - startMin;
-        var totalWidth = totalMinutes * PIXELS_PER_MINUTE;
-
-        renderTimeAxis(startMin, endMin, totalWidth);
-        renderActivityLabels(activities);
-        renderSwimlaneBars(activities, startMin, totalWidth);
-        setupScrollSync();
-        scheduleNowLine(startMin, totalWidth);
-    }
-
-    // --- Time axis ---
-    function renderTimeAxis(startMin, endMin, totalWidth) {
-        var inner = document.createElement('div');
-        inner.className = 'time-axis-inner';
-        inner.style.width = totalWidth + 'px';
-
-        // Hour start (round startMin up to next hour boundary if needed)
-        var firstHour = Math.ceil(startMin / 60) * 60;
-
-        for (var m = firstHour; m <= endMin; m += 15) {
-            var px = (m - startMin) * PIXELS_PER_MINUTE;
-            var isHour = (m % 60 === 0);
-
-            // Tick mark
-            var tick = document.createElement('div');
-            tick.className = 'time-axis-tick' + (isHour ? ' time-axis-tick--major' : ' time-axis-tick--minor');
-            tick.style.left = px + 'px';
-            inner.appendChild(tick);
-
-            // Hour label
-            if (isHour) {
-                var label = document.createElement('div');
-                label.className = 'time-axis-label';
-                label.style.left = px + 'px';
-                label.textContent = formatHourMinute(m);
-                inner.appendChild(label);
-            }
-        }
-
-        // Now marker (if viewing today)
-        if (isToday(currentDate)) {
-            var now = new Date();
-            var nowMin = now.getHours() * 60 + now.getMinutes();
-            if (nowMin >= startMin && nowMin <= endMin) {
-                var marker = document.createElement('div');
-                marker.className = 'now-marker';
-                marker.id = 'now-marker';
-                marker.style.left = ((nowMin - startMin) * PIXELS_PER_MINUTE) + 'px';
-                inner.appendChild(marker);
-            }
-        }
-
-        $timeAxis.innerHTML = '';
-        $timeAxis.appendChild(inner);
-    }
-
-    // --- Activity labels ---
-    function renderActivityLabels(activities) {
-        var container = document.createElement('div');
-        container.className = 'labels-inner';
-        container.style.height = (activities.length * ROW_HEIGHT) + 'px';
-
-        activities.forEach(function (act, idx) {
-            var row = document.createElement('div');
-            row.className = 'activity-label';
-            if (act.id === selectedActivityId) row.classList.add('selected');
-            row.dataset.actId = act.id;
-
-            // Color dot
-            var dot = document.createElement('span');
-            dot.className = 'label-dot';
-            if (act.category === 'idle') {
-                dot.classList.add('label-dot--idle');
-            } else {
-                dot.style.background = getCategoryColorRaw(act.category);
-            }
-            row.appendChild(dot);
-
-            // Label text
-            var text = document.createElement('span');
-            text.className = 'label-text';
-            text.textContent = act.label || act.app_name || 'Unknown';
-            text.title = act.label || act.app_name || '';
-            row.appendChild(text);
-
-            // Duration
-            var dur = document.createElement('span');
-            dur.className = 'label-duration';
-            dur.textContent = formatDuration(act.total_duration_seconds);
-            row.appendChild(dur);
-
-            row.addEventListener('click', function () {
-                selectActivity(act);
-            });
-
-            container.appendChild(row);
-        });
-
-        $activityLabels.innerHTML = '';
-        $activityLabels.appendChild(container);
-    }
-
-    // --- Swimlane bars ---
-    function renderSwimlaneBars(activities, startMin, totalWidth) {
-        var inner = document.createElement('div');
-        inner.className = 'swimlane-inner';
-        inner.style.width = totalWidth + 'px';
-        inner.style.height = (activities.length * ROW_HEIGHT) + 'px';
-
-        // Grid lines
-        var firstHour = Math.ceil(startMin / 60) * 60;
-        var endMin = startMin + totalWidth / PIXELS_PER_MINUTE;
-
-        for (var m = firstHour; m <= endMin; m += 15) {
-            var px = (m - startMin) * PIXELS_PER_MINUTE;
-            var isHour = (m % 60 === 0);
-            var line = document.createElement('div');
-            line.className = 'grid-line' + (isHour ? ' grid-line--major' : ' grid-line--minor');
-            line.style.left = px + 'px';
-            inner.appendChild(line);
-        }
-
-        // Rows + bars
-        activities.forEach(function (act, rowIdx) {
-            var row = document.createElement('div');
-            row.className = 'swimlane-row' + (rowIdx % 2 === 1 ? ' swimlane-row--even' : '');
-            row.style.top = (rowIdx * ROW_HEIGHT) + 'px';
-
-            var color = getCategoryColorRaw(act.category);
-
-            (act.segments || []).forEach(function (seg) {
-                var segStartMin = segmentStartMinutes(seg);
-                var segDurMin = segmentDurationMinutes(seg);
-
-                var left = (segStartMin - startMin) * PIXELS_PER_MINUTE;
-                var width = Math.max(MIN_BAR_WIDTH, segDurMin * PIXELS_PER_MINUTE);
-
-                var bar = document.createElement('div');
-                bar.className = 'segment-bar';
-                if (act.category === 'idle') bar.classList.add('segment-bar--idle');
-                if (act.id === selectedActivityId) bar.classList.add('selected');
-                bar.style.left = left + 'px';
-                bar.style.width = width + 'px';
-                bar.style.background = color;
-                bar.dataset.actId = act.id;
-                bar.dataset.segId = seg.id;
-
-                // Tooltip
-                var tooltip = formatTimeRange(seg.start_time, seg.end_time);
-                var durText = formatDuration(segDurMin * 60);
-                bar.setAttribute('data-tooltip', tooltip + '  (' + durText + ')');
-
-                bar.addEventListener('click', function (e) {
-                    e.stopPropagation();
-                    selectActivity(act);
-                });
-
-                row.appendChild(bar);
-            });
-
-            inner.appendChild(row);
-        });
-
-        // Now line (if viewing today)
-        if (isToday(currentDate)) {
-            var now = new Date();
-            var nowMin = now.getHours() * 60 + now.getMinutes();
-            if (nowMin >= startMin && nowMin <= endMin) {
-                var nowLine = document.createElement('div');
-                nowLine.className = 'now-line';
-                nowLine.id = 'now-line';
-                nowLine.style.left = ((nowMin - startMin) * PIXELS_PER_MINUTE) + 'px';
-                inner.appendChild(nowLine);
-            }
-        }
-
-        $swimlaneArea.innerHTML = '';
-        $swimlaneArea.appendChild(inner);
-    }
-
-    // --- Scroll sync ---
-    function setupScrollSync() {
-        // Remove old listener by replacing the node reference
-        // (we only need one listener; re-rendering replaces content anyway)
-        $swimlaneArea.onscroll = function () {
-            $timeAxis.scrollLeft = $swimlaneArea.scrollLeft;
-            $activityLabels.scrollTop = $swimlaneArea.scrollTop;
-        };
-    }
-
-    // --- Now line auto-update ---
-    function scheduleNowLine(startMin, totalWidth) {
-        if (!isToday(currentDate)) return;
-
-        nowLineTimer = setInterval(function () {
-            var now = new Date();
-            var nowMin = now.getHours() * 60 + now.getMinutes();
-            var endMin = startMin + totalWidth / PIXELS_PER_MINUTE;
-            var px = (nowMin - startMin) * PIXELS_PER_MINUTE;
-
-            var line = document.getElementById('now-line');
-            var marker = document.getElementById('now-marker');
-
-            if (nowMin >= startMin && nowMin <= endMin) {
-                if (line) line.style.left = px + 'px';
-                if (marker) marker.style.left = px + 'px';
-            } else {
-                if (line) line.remove();
-                if (marker) marker.remove();
-            }
-        }, 60000); // update every minute
-    }
-
-    function clearNowLineTimer() {
-        if (nowLineTimer) {
-            clearInterval(nowLineTimer);
-            nowLineTimer = null;
+        if (ext.metadata_json) {
+            try {
+                const meta = JSON.parse(ext.metadata_json);
+                if (meta.project) html += `<div class="detail-row"><span class="detail-label">Project:</span> ${esc(meta.project)}</div>`;
+                if (meta.language) html += `<div class="detail-row"><span class="detail-label">Language:</span> ${esc(meta.language)}</div>`;
+                if (meta.url) html += `<div class="detail-row"><span class="detail-label">URL:</span> ${esc(meta.url)}</div>`;
+            } catch (_) {}
         }
     }
 
-    // =========================================================================
-    // Rendering — Detail panel
-    // =========================================================================
-    function selectActivity(activity) {
-        selectedActivityId = activity.id;
+    $detailContent.innerHTML = html;
+    $detailPanel.classList.remove('hidden');
+}
 
-        // Update label selection
-        document.querySelectorAll('.activity-label').forEach(function (el) {
-            el.classList.toggle('selected', el.dataset.actId === activity.id);
-        });
+function closeDetail() {
+    $detailPanel.classList.add('hidden');
+    selectedActivityId = null;
+    highlightSelected();
+}
 
-        // Update bar selection
-        document.querySelectorAll('.segment-bar').forEach(function (el) {
-            el.classList.toggle('selected', el.dataset.actId === activity.id);
-        });
-
-        showDetail(activity);
+function highlightSelected() {
+    document.querySelectorAll('.segment-bar.selected').forEach(el => el.classList.remove('selected'));
+    if (selectedActivityId) {
+        document.querySelectorAll(`.segment-bar[data-act-id="${CSS.escape(selectedActivityId)}"]`)
+            .forEach(el => el.classList.add('selected'));
     }
+}
 
-    function showDetail(activity) {
-        var color = getCategoryColorRaw(activity.category);
-        $detailTitle.textContent = activity.label || activity.app_name || 'Unknown';
-        $detailTitle.style.color = color;
-
-        var html = '<div class="detail-meta">';
-
-        // App name
-        html += detailMetaItem('App', escapeHtml(activity.app_name || ''));
-
-        // Category
-        html += detailMetaItem('Category', escapeHtml(activity.category || ''));
-
-        // Total duration
-        html += detailMetaItem('Total', formatDuration(activity.total_duration_seconds));
-
-        // Segment count
-        var segCount = (activity.segments || []).length;
-        html += detailMetaItem('Segments', segCount + '');
-
-        html += '</div>';
-
-        // List of time periods
-        if (activity.segments && activity.segments.length > 0) {
-            html += '<div class="detail-segments-list">';
-            html += '<strong style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.05em;">Visited:</strong> ';
-            var periods = activity.segments.map(function (seg) {
-                return formatTimeRange(seg.start_time, seg.end_time);
-            });
-            html += escapeHtml(periods.join(', '));
-            html += '</div>';
-        }
-
-        // Extraction content
-        if (activity.extraction) {
-            var ext = activity.extraction;
-            html += '<div class="detail-extraction">';
-            html += '<div class="detail-extraction-header">';
-            html += '<span class="detail-extraction-type">' + escapeHtml(ext.content_type || 'content') + '</span>';
-            html += '</div>';
-
-            if (ext.title) {
-                html += '<p style="margin-bottom:0.4rem;font-weight:500;font-size:0.85rem;">' + escapeHtml(ext.title) + '</p>';
-            }
-
-            // Body content based on type
-            var bodyText = '';
-            if (ext.content_type === 'ide_context' && ext.metadata_json) {
-                try {
-                    var meta = typeof ext.metadata_json === 'string' ? JSON.parse(ext.metadata_json) : ext.metadata_json;
-                    var parts = [];
-                    if (meta.file) parts.push('File: ' + meta.file);
-                    if (meta.project) parts.push('Project: ' + meta.project);
-                    if (meta.language) parts.push('Language: ' + meta.language);
-                    bodyText = parts.join('\n');
-                } catch (e) {
-                    bodyText = ext.body || '';
-                }
-            } else if (ext.content_type === 'transcript') {
-                bodyText = 'YouTube Transcript\n\n' + (ext.body || '').slice(0, 500);
-            } else if (ext.content_type === 'ocr') {
-                bodyText = (ext.body || '').slice(0, 500);
-            } else {
-                bodyText = (ext.body || '').slice(0, 500);
-            }
-
-            if (bodyText) {
-                html += '<div class="detail-extraction-body">' + escapeHtml(bodyText) + '</div>';
-            }
-
-            html += '</div>';
-        }
-
-        $detailContent.innerHTML = html;
-        $detailPanel.classList.remove('hidden');
-        document.body.classList.add('detail-open');
-    }
-
-    function closeDetail() {
-        selectedActivityId = null;
-        $detailPanel.classList.add('hidden');
-        document.body.classList.remove('detail-open');
-
-        document.querySelectorAll('.activity-label.selected').forEach(function (el) {
-            el.classList.remove('selected');
-        });
-        document.querySelectorAll('.segment-bar.selected').forEach(function (el) {
-            el.classList.remove('selected');
-        });
-    }
-
-    function detailMetaItem(label, value) {
-        return '<div class="detail-meta-item">' +
-            '<span class="detail-meta-label">' + escapeHtml(label) + '</span>' +
-            '<span class="detail-meta-value">' + value + '</span>' +
-            '</div>';
-    }
-
-    // =========================================================================
-    // Search
-    // =========================================================================
-    function handleSearchInput() {
-        var query = $searchInput.value.trim();
-        $searchClear.classList.toggle('hidden', query.length === 0);
-
-        clearTimeout(debounceTimer);
-
-        if (query.length === 0) {
-            if (searchMode) {
-                exitSearchMode();
-                renderTimeline();
-            }
-            return;
-        }
-
-        debounceTimer = setTimeout(function () {
-            performSearch(query);
-        }, 300);
-    }
-
-    async function performSearch(query) {
-        searchMode = true;
-        $timelineContainer.classList.add('hidden');
-        $searchResults.classList.remove('hidden');
-        $emptyState.classList.add('hidden');
-
-        var results = await fetchSearch(query);
-        renderSearchResults(query, results);
-    }
-
-    function renderSearchResults(query, results) {
-        $searchResultsHeader.innerHTML = 'Results for <strong>' + escapeHtml(query) + '</strong> (' + results.length + ' found)';
-
+// === Search ===
+function doSearch(query) {
+    if (!query.trim()) { exitSearch(); return; }
+    searchMode = true;
+    $searchResults.classList.remove('hidden');
+    $searchClear.classList.remove('hidden');
+    apiFetch(`/api/search?q=${encodeURIComponent(query)}`).then(data => {
+        const results = data.results || [];
+        $searchResultsHeader.innerHTML =
+            `<span>${results.length} result${results.length !== 1 ? 's' : ''} for "${esc(query)}"</span>` +
+            `<button onclick="document.getElementById('search-input').value=''; document.getElementById('search-clear').classList.add('hidden');">Clear</button>`;
         $searchResultsList.innerHTML = '';
-
-        if (results.length === 0) {
-            $searchResultsList.innerHTML = '<p style="color:var(--text-muted);padding:2rem 0;text-align:center;">No results found.</p>';
-            return;
-        }
-
-        results.forEach(function (seg) {
-            var item = document.createElement('div');
+        for (const r of results) {
+            const item = document.createElement('div');
             item.className = 'search-result-item';
-
-            var colorBar = document.createElement('div');
-            colorBar.className = 'search-result-color';
-            colorBar.style.background = getCategoryColorRaw(seg.category || 'other');
-            item.appendChild(colorBar);
-
-            var info = document.createElement('div');
-            info.className = 'search-result-info';
-
-            var title = document.createElement('div');
-            title.className = 'search-result-title';
-            title.textContent = seg.window_title || seg.app_name || 'Unknown';
-            info.appendChild(title);
-
-            var sub = document.createElement('div');
-            sub.className = 'search-result-sub';
-            sub.textContent = seg.app_name || '';
-            info.appendChild(sub);
-
-            item.appendChild(info);
-
-            var time = document.createElement('div');
-            time.className = 'search-result-time';
-            var dateStr = seg.start_time ? seg.start_time.slice(0, 10) : '';
-            var timeStr = seg.start_time ? formatTimeFromISO(seg.start_time) : '';
-            time.textContent = dateStr + ' ' + timeStr;
-            item.appendChild(time);
-
-            item.addEventListener('click', function () {
-                // Open segment detail
-                fetchSegmentDetail(seg.id).then(function (detail) {
-                    if (detail) renderSegmentDetail(detail);
-                });
-            });
-
+            item.innerHTML = `<div class="sr-title">${esc(r.window_title || r.app_name)}</div>` +
+                `<div class="sr-meta">${esc(r.app_name)} &middot; ${formatTime(r.start_time)} &middot; ${esc(r.url || '')}</div>`;
+            item.onclick = () => {
+                const d = r.start_time.slice(0, 10);
+                exitSearch();
+                $searchInput.value = '';
+                fetchTimeline(d);
+            };
             $searchResultsList.appendChild(item);
+        }
+    }).catch(() => showError('Search failed'));
+}
+
+function exitSearch() {
+    searchMode = false;
+    $searchResults.classList.add('hidden');
+    $searchClear.classList.add('hidden');
+}
+
+// === Date nav ===
+function navigateDate(offset) {
+    const d = new Date(currentDate + 'T12:00:00');
+    d.setDate(d.getDate() + offset);
+    fetchTimeline(d.toISOString().slice(0, 10));
+}
+
+function toggleDateDropdown() {
+    if (!$dateDropdown.classList.contains('hidden')) {
+        $dateDropdown.classList.add('hidden'); return;
+    }
+    $dateList.innerHTML = '';
+    for (const d of availableDates) {
+        const li = document.createElement('li');
+        li.textContent = d;
+        li.onclick = () => { $dateDropdown.classList.add('hidden'); fetchTimeline(d); };
+        $dateList.appendChild(li);
+    }
+    const rect = $dateDisplay.getBoundingClientRect();
+    $dateDropdown.style.top = (rect.bottom + 4) + 'px';
+    $dateDropdown.style.right = (window.innerWidth - rect.right) + 'px';
+    $dateDropdown.classList.remove('hidden');
+}
+
+// === Tooltip ===
+function showTooltip(e, text) {
+    $tooltip.innerHTML = text;
+    $tooltip.classList.remove('hidden');
+    const x = Math.min(e.clientX + 12, window.innerWidth - $tooltip.offsetWidth - 8);
+    const y = Math.max(e.clientY - $tooltip.offsetHeight - 8, 4);
+    $tooltip.style.left = x + 'px';
+    $tooltip.style.top = y + 'px';
+}
+function hideTooltip() { $tooltip.classList.add('hidden'); }
+
+// === Events ===
+function setupEvents() {
+    initBrush();
+    $datePrev.onclick = () => navigateDate(-1);
+    $dateNext.onclick = () => navigateDate(1);
+    $dateDisplay.onclick = toggleDateDropdown;
+    $detailClose.onclick = closeDetail;
+    $errorDismiss.onclick = () => $errorBanner.classList.add('hidden');
+
+    $searchInput.addEventListener('input', () => {
+        clearTimeout(debounceTimer);
+        const q = $searchInput.value;
+        if (!q.trim()) { exitSearch(); return; }
+        $searchClear.classList.remove('hidden');
+        debounceTimer = setTimeout(() => doSearch(q), 300);
+    });
+    $searchClear.onclick = () => { $searchInput.value = ''; exitSearch(); };
+
+    // Click on bar or label
+    $swimlaneBars.addEventListener('click', e => {
+        const bar = e.target.closest('.segment-bar');
+        if (bar) showDetail(bar.dataset.actId);
+    });
+    $swimlaneLabels.addEventListener('click', e => {
+        const row = e.target.closest('.label-row');
+        if (row) showDetail(row.dataset.actId);
+    });
+
+    // Tooltip on hover
+    $swimlaneBars.addEventListener('mousemove', e => {
+        const bar = e.target.closest('.segment-bar');
+        if (bar && bar.dataset.tip) showTooltip(e, bar.dataset.tip);
+        else hideTooltip();
+    });
+    $swimlaneBars.addEventListener('mouseleave', hideTooltip);
+
+    // Ribbon tooltip
+    $ribbonCanvas.addEventListener('mousemove', e => {
+        if (!timelineData || !flatSegments.length) return;
+        const rect = $ribbonWrapper.getBoundingClientRect();
+        const frac = (e.clientX - rect.left) / rect.width;
+        const { time_range } = timelineData;
+        const startMin = parseHHMM(time_range.start);
+        const endMin = parseHHMM(time_range.end);
+        const hoverMin = startMin + frac * (endMin - startMin);
+        const seg = flatSegments.find(s => {
+            const sm = timeToMinutes(parseTime(s.start_time));
+            const em = s.end_time ? timeToMinutes(parseTime(s.end_time)) : sm + 1;
+            return hoverMin >= sm && hoverMin < em;
         });
-    }
+        if (seg) {
+            showTooltip(e, `${esc(seg.label)}\n${formatTime(seg.start_time)}–${seg.end_time ? formatTime(seg.end_time) : '?'}`);
+        } else { hideTooltip(); }
+    });
+    $ribbonCanvas.addEventListener('mouseleave', hideTooltip);
 
-    function renderSegmentDetail(seg) {
-        // For individual segment detail from search
-        var color = getCategoryColorRaw(seg.category || 'other');
-        $detailTitle.textContent = seg.window_title || seg.app_name || 'Unknown';
-        $detailTitle.style.color = color;
+    // Keyboard
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { closeDetail(); exitSearch(); $dateDropdown.classList.add('hidden'); }
+        if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); $searchInput.focus(); }
+        if (!e.target.matches('input') && e.key === 'ArrowLeft') navigateDate(-1);
+        if (!e.target.matches('input') && e.key === 'ArrowRight') navigateDate(1);
+    });
 
-        var html = '<div class="detail-meta">';
-        html += detailMetaItem('Time', formatTimeRange(seg.start_time, seg.end_time));
-        html += detailMetaItem('Duration', formatDurationFromTimes(seg.start_time, seg.end_time));
-        if (seg.app_name) html += detailMetaItem('App', escapeHtml(seg.app_name));
-        if (seg.start_time) html += detailMetaItem('Date', seg.start_time.slice(0, 10));
-        html += '</div>';
+    // Close dropdown on outside click
+    document.addEventListener('click', e => {
+        if (!$dateDropdown.contains(e.target) && e.target !== $dateDisplay)
+            $dateDropdown.classList.add('hidden');
+    });
 
-        if (seg.extraction) {
-            var ext = seg.extraction;
-            html += '<div class="detail-extraction">';
-            html += '<div class="detail-extraction-header">';
-            html += '<span class="detail-extraction-type">' + escapeHtml(ext.content_type || 'content') + '</span>';
-            html += '</div>';
-            if (ext.title) {
-                html += '<p style="margin-bottom:0.4rem;font-weight:500;font-size:0.85rem;">' + escapeHtml(ext.title) + '</p>';
-            }
-            if (ext.body) {
-                html += '<div class="detail-extraction-body">' + escapeHtml(ext.body.slice(0, 500)) + '</div>';
-            }
-            html += '</div>';
-        }
-
-        $detailContent.innerHTML = html;
-        $detailPanel.classList.remove('hidden');
-        document.body.classList.add('detail-open');
-    }
-
-    function exitSearchMode() {
-        searchMode = false;
-        $searchResults.classList.add('hidden');
-        $timelineContainer.classList.remove('hidden');
-    }
-
-    function clearSearch() {
-        $searchInput.value = '';
-        $searchClear.classList.add('hidden');
-        if (searchMode) {
-            exitSearchMode();
-            renderTimeline();
-        }
-        $searchInput.focus();
-    }
-
-    // =========================================================================
-    // Date navigation
-    // =========================================================================
-    function navigateDate(offset) {
-        var d = new Date(currentDate + 'T12:00:00');
-        d.setDate(d.getDate() + offset);
-        currentDate = d.toISOString().slice(0, 10);
-        updateDateDisplay();
-        fetchTimeline(currentDate);
-        closeDateDropdown();
-    }
-
-    function goToDate(dateStr) {
-        currentDate = dateStr;
-        updateDateDisplay();
-        fetchTimeline(currentDate);
-        closeDateDropdown();
-    }
-
-    function updateDateDisplay() {
-        $dateDisplay.textContent = formatDateLabel(currentDate);
-    }
-
-    function toggleDateDropdown() {
-        if (!$dateDropdown.classList.contains('hidden')) {
-            closeDateDropdown();
-            return;
-        }
-
-        // Position below the date button
-        var rect = $dateDisplay.getBoundingClientRect();
-        $dateDropdown.style.top = (rect.bottom + 4) + 'px';
-        $dateDropdown.style.right = (window.innerWidth - rect.right) + 'px';
-        $dateDropdown.style.left = 'auto';
-
-        // Populate
-        $dateList.innerHTML = '';
-        var dates = availableDates.length > 0 ? availableDates : [currentDate];
-        dates.forEach(function (dateStr) {
-            var li = document.createElement('li');
-            if (dateStr === currentDate) li.className = 'active';
-            li.textContent = dateStr + '  ' + formatDateLabel(dateStr);
-            li.addEventListener('click', function () { goToDate(dateStr); });
-            $dateList.appendChild(li);
-        });
-
-        $dateDropdown.classList.remove('hidden');
-    }
-
-    function closeDateDropdown() {
-        $dateDropdown.classList.add('hidden');
-    }
-
-    // =========================================================================
-    // UI state helpers
-    // =========================================================================
-    function showLoading(show) {
-        if (show) {
-            $loading.classList.remove('hidden');
-            $emptyState.classList.add('hidden');
-        } else {
-            $loading.classList.add('hidden');
-        }
-    }
-
-    function showEmpty(show) {
-        if (show) {
-            $emptyState.classList.remove('hidden');
-        } else {
-            $emptyState.classList.add('hidden');
-        }
-    }
-
-    function showError(message) {
-        $errorMessage.textContent = message;
-        $errorBanner.classList.remove('hidden');
-    }
-
-    function hideError() {
-        $errorBanner.classList.add('hidden');
-    }
-
-    // =========================================================================
-    // Time helpers
-    // =========================================================================
-
-    /** Parse "HH:MM" to minutes from midnight. */
-    function parseTimeToMinutes(timeStr) {
-        var parts = timeStr.split(':');
-        return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
-    }
-
-    /** Get minutes from midnight in local timezone from an ISO timestamp. */
-    function segmentStartMinutes(segment) {
-        var d = new Date(segment.start_time);
-        return d.getHours() * 60 + d.getMinutes();
-    }
-
-    /** Get segment duration in minutes. */
-    function segmentDurationMinutes(segment) {
-        if (!segment.end_time) return 1;
-        return Math.max(1, (new Date(segment.end_time) - new Date(segment.start_time)) / 60000);
-    }
-
-    /** Format total seconds to human-readable duration. */
-    function formatDuration(totalSeconds) {
-        if (totalSeconds == null || totalSeconds < 60) return '<1m';
-        var m = Math.floor(totalSeconds / 60);
-        if (m < 60) return m + 'm';
-        var h = Math.floor(m / 60);
-        var rm = m % 60;
-        return rm > 0 ? h + 'h ' + rm + 'm' : h + 'h';
-    }
-
-    /** Format duration from two ISO timestamps. */
-    function formatDurationFromTimes(startISO, endISO) {
-        if (!endISO) return 'ongoing';
-        var ms = new Date(endISO) - new Date(startISO);
-        return formatDuration(Math.floor(ms / 1000));
-    }
-
-    /** Format time range from ISO strings. */
-    function formatTimeRange(startISO, endISO) {
-        var s = formatTimeFromISO(startISO);
-        var e = endISO ? formatTimeFromISO(endISO) : 'ongoing';
-        return s + ' \u2013 ' + e;
-    }
-
-    /** Format ISO timestamp to local "HH:MM" time string. */
-    function formatTimeFromISO(isoStr) {
-        if (!isoStr) return '';
-        var d = new Date(isoStr);
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }
-
-    /** Format minutes from midnight to "H:MM AM/PM" or "HH:MM". */
-    function formatHourMinute(totalMin) {
-        var h = Math.floor(totalMin / 60);
-        var m = totalMin % 60;
-        var d = new Date();
-        d.setHours(h, m, 0, 0);
-        return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    }
-
-    /** Format ISO date to user-friendly label. */
-    function formatDateLabel(dateStr) {
-        var d = new Date(dateStr + 'T12:00:00');
-        var today = new Date();
-        var todayStr = today.toISOString().slice(0, 10);
-        var yesterday = new Date(today);
-        yesterday.setDate(yesterday.getDate() - 1);
-        var yesterdayStr = yesterday.toISOString().slice(0, 10);
-
-        if (dateStr === todayStr) return 'Today';
-        if (dateStr === yesterdayStr) return 'Yesterday';
-
-        return d.toLocaleDateString(undefined, {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-        });
-    }
-
-    /** Check if a date string (YYYY-MM-DD) is today. */
-    function isToday(dateStr) {
-        return dateStr === new Date().toISOString().slice(0, 10);
-    }
-
-    // =========================================================================
-    // Color mapping
-    // =========================================================================
-    function getCategoryColorRaw(category) {
-        var map = {
-            browser:       '#4ecdc4',
-            ide:           '#ff6b6b',
-            communication: '#ffd93d',
-            idle:          '#6c757d',
-            other:         '#a29bfe',
-        };
-        return map[category] || map.other;
-    }
-
-    // =========================================================================
-    // Security
-    // =========================================================================
-    function escapeHtml(str) {
-        if (!str) return '';
-        var el = document.createElement('span');
-        el.textContent = str;
-        return el.innerHTML;
-    }
+    // Resize
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => { if (timelineData) renderAll(); }, 100);
+    });
+}
 
 })();

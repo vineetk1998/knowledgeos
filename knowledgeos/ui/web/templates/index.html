@@ -23,57 +23,66 @@
         </div>
     </header>
 
-    <!-- Date dropdown (hidden by default) -->
+    <!-- Date dropdown -->
     <div id="date-dropdown" class="hidden">
         <ul id="date-list"></ul>
     </div>
 
-    <!-- Main content wrapper (holds timeline + overlays) -->
-    <div id="main-content">
-        <!-- Main timeline container -->
-        <div id="timeline-container">
-            <!-- Corner cell (top-left) -->
-            <div id="timeline-corner">
-                <span class="col-label">Activity</span>
-                <span class="col-label col-label--right">Time</span>
-            </div>
-
-            <!-- Time axis (top, scrolls horizontally with swimlane) -->
-            <div id="time-axis"></div>
-
-            <!-- Activity labels (left sidebar, scrolls vertically with swimlane) -->
-            <div id="activity-labels"></div>
-
-            <!-- Main swimlane area (scrolls both directions) -->
-            <div id="swimlane-area"></div>
-        </div>
-
-        <!-- Search results (replaces timeline when searching) -->
-        <div id="search-results" class="hidden">
-            <div id="search-results-header"></div>
-            <div id="search-results-list"></div>
-        </div>
-
-        <!-- States -->
-        <div id="loading" class="state-overlay">
-            <div class="loading-spinner"></div>
-            <span>Loading...</span>
-        </div>
-        <div id="empty-state" class="state-overlay hidden">
-            <p class="empty-icon">&#128337;</p>
-            <p class="empty-text">No activity recorded for this date</p>
-        </div>
+    <!-- Search results overlay -->
+    <div id="search-results" class="hidden">
+        <div id="search-results-header"></div>
+        <div id="search-results-list"></div>
     </div>
+
+    <!-- Ribbon overview -->
+    <section id="ribbon-section">
+        <div id="ribbon-time-labels"></div>
+        <div id="ribbon-wrapper">
+            <canvas id="ribbon-canvas"></canvas>
+            <div id="brush">
+                <div class="brush-handle brush-handle-left"></div>
+                <div class="brush-handle brush-handle-right"></div>
+            </div>
+            <div id="ribbon-dim-left"></div>
+            <div id="ribbon-dim-right"></div>
+        </div>
+        <div id="ribbon-hint">drag edges to zoom &middot; drag middle to pan &middot; double-click to reset</div>
+    </section>
+
+    <!-- Swimlane detail -->
+    <section id="swimlane-section">
+        <div id="swimlane-grid">
+            <div id="swimlane-corner"></div>
+            <div id="swimlane-time-axis"></div>
+            <div id="swimlane-labels"></div>
+            <div id="swimlane-bars"></div>
+        </div>
+    </section>
+
+    <!-- States -->
+    <div id="loading" class="state-overlay">
+        <div class="loading-spinner"></div>
+        <span>Loading&hellip;</span>
+    </div>
+    <div id="empty-state" class="state-overlay hidden">
+        <p class="empty-icon">&#128337;</p>
+        <p class="empty-text">No activity recorded for this date</p>
+    </div>
+
+    <!-- Error banner -->
     <div id="error-banner" class="hidden">
         <span id="error-message"></span>
         <button id="error-dismiss" aria-label="Dismiss error">&#10005;</button>
     </div>
 
-    <!-- Detail panel (bottom, hidden by default) -->
+    <!-- Tooltip -->
+    <div id="tooltip" class="hidden"></div>
+
+    <!-- Detail panel -->
     <aside id="detail-panel" class="hidden">
         <div class="detail-header">
             <h3 id="detail-title"></h3>
-            <button id="detail-close" aria-label="Close detail panel">&#10005;</button>
+            <button id="detail-close" aria-label="Close">&#10005;</button>
         </div>
         <div id="detail-content"></div>
     </aside>
