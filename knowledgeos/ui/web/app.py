@@ -66,6 +66,36 @@ def _extract_domain(url: str | None) -> str | None:
     return netloc.removeprefix("www.") or None
 
 
+import re
+import unicodedata
+
+_INVISIBLE_RE = re.compile(
+    r"[\u200e\u200f\u200b\u200c\u200d\u2028\u2029\ufeff\u00ad"
+    r"\u2060\u2061\u2062\u2063\u2064\u206a-\u206f\ufff9-\ufffb]"
+)
+
+
+def _normalize_title(title: str | None, app_name: str | None = None) -> str | None:
+    """Clean a window title for grouping.
+
+    Strips invisible Unicode characters, control chars, excess whitespace.
+    Returns None if the title is empty or is just the app name (no real info).
+    """
+    if not title:
+        return None
+    # Strip invisible Unicode (LTR marks, zero-width spaces, etc.)
+    cleaned = _INVISIBLE_RE.sub("", title)
+    # Strip Unicode control category chars
+    cleaned = "".join(c for c in cleaned if unicodedata.category(c)[0] != "C")
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return None
+    # If title is just the app name repeated, treat as empty
+    if app_name and cleaned.lower() in (app_name.lower(), "untitled", ""):
+        return None
+    return cleaned
+
+
 def _parent_key(seg: dict, group_by: str = "domain") -> str:
     """Level-1 grouping key.
 
@@ -91,13 +121,17 @@ def _child_key(seg: dict) -> str | None:
     if seg.get("is_idle"):
         return None
     bundle = seg.get("app_bundle_id") or ""
+    app_name = seg.get("app_name")
     if _is_browser(bundle):
         url = seg.get("url")
         if url:
             return f"{bundle}::{_normalize_url(url)}"
         return None
-    # IDE and other: group by window title
-    return f"{bundle}::{seg.get('window_title') or ''}"
+    # Non-browser: group by normalized window title
+    title = _normalize_title(seg.get("window_title"), app_name)
+    if not title:
+        return None  # empty/meaningless title folds into parent
+    return f"{bundle}::{title}"
 
 
 def _make_parent_label(key: str, seg: dict) -> str:
@@ -115,6 +149,7 @@ def _make_parent_label(key: str, seg: dict) -> str:
 def _make_child_label(key: str, seg: dict) -> str:
     """Build a human-readable label for a child (Level-2) group."""
     bundle = seg.get("app_bundle_id") or ""
+    app_name = seg.get("app_name")
     if _is_browser(bundle):
         url = seg.get("url")
         if url:
@@ -123,15 +158,15 @@ def _make_child_label(key: str, seg: dict) -> str:
             if len(path) > 50:
                 path = path[:47] + "..."
             return path
-        return seg.get("window_title") or seg.get("app_name") or bundle
+        return _normalize_title(seg.get("window_title"), app_name) or app_name or bundle
     if _is_ide(bundle):
-        title = seg.get("window_title") or ""
+        title = _normalize_title(seg.get("window_title"), app_name) or ""
         parts = [p.strip() for p in title.split("\u2014")]
         if len(parts) >= 2:
             return f"{parts[0]} \u2014 {parts[1]}"
-        return title or seg.get("app_name") or bundle
+        return title or app_name or bundle
     # Other
-    return seg.get("window_title") or seg.get("app_name") or bundle
+    return _normalize_title(seg.get("window_title"), app_name) or app_name or bundle
 
 
 def _parse_time(ts: str) -> datetime:
