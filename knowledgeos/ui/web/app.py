@@ -66,11 +66,18 @@ def _extract_domain(url: str | None) -> str | None:
     return netloc.removeprefix("www.") or None
 
 
-def _parent_key(seg: dict) -> str:
-    """Level-1 grouping key: domain/app."""
+def _parent_key(seg: dict, group_by: str = "domain") -> str:
+    """Level-1 grouping key.
+
+    group_by="domain": browsers grouped by domain, others by app.
+    group_by="app": everything grouped by app (bundle_id).
+    """
     if seg.get("is_idle"):
         return "__idle__"
     bundle = seg.get("app_bundle_id") or ""
+    if group_by == "app":
+        return bundle
+    # domain mode
     if _is_browser(bundle):
         domain = _extract_domain(seg.get("url"))
         if domain:
@@ -195,11 +202,14 @@ def _build_seg_list(segs: list[dict]) -> list[dict]:
 
 
 def _group_segments_into_activities(
-    segments: list[dict], db: Database
+    segments: list[dict], db: Database, *, group_by: str = "domain"
 ) -> dict:
     """Group segments into hierarchical activity rows for the swimlane timeline.
 
-    Two-level grouping: parent (domain/app) with expandable children (pages/files).
+    group_by="domain": browsers grouped by domain, others by app (default).
+    group_by="app": everything grouped by app.
+
+    Two-level grouping: parent with expandable children.
     Returns the full response dict with date, time_range, and activities.
     """
     if not segments:
@@ -218,7 +228,7 @@ def _group_segments_into_activities(
     parent_first_seg: dict[str, dict] = {}
 
     for seg in segments:
-        pk = _parent_key(seg)
+        pk = _parent_key(seg, group_by=group_by)
         ck = _child_key(seg)
         parent_groups[pk][ck].append(seg)
         if pk not in parent_first_seg:
@@ -360,13 +370,15 @@ def create_app(db: Database) -> Flask:
         date = request.args.get("date")
         if date is None:
             date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        group_by = request.args.get("group_by", "domain")  # "app" | "domain"
         try:
             segments = db.get_segments_for_date_with_content(date)
         except Exception:
             log.exception("Failed to fetch segments for date %s", date)
             return jsonify({"error": "Failed to fetch segments"}), 500
-        result = _group_segments_into_activities(segments, db)
+        result = _group_segments_into_activities(segments, db, group_by=group_by)
         result["date"] = date
+        result["group_by"] = group_by
         return jsonify(result)
 
     @app.route("/api/segments")

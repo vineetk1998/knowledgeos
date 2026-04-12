@@ -63,6 +63,15 @@ body {
     position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
     background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 10px;
 }
+.view-toggle { display: flex; gap: 0; }
+.view-btn {
+    background: var(--bg-surface); border: 1px solid #2a3555; color: var(--text-muted);
+    cursor: pointer; height: 28px; padding: 0 10px; font-size: 10px;
+}
+.view-btn:first-child { border-radius: 4px 0 0 4px; }
+.view-btn:last-child { border-radius: 0 4px 4px 0; border-left: none; }
+.view-btn.active { background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--color-accent); }
+.view-btn:hover:not(.active) { background: var(--bg-tertiary); }
 .date-nav { display: flex; align-items: center; gap: 4px; }
 .date-nav button {
     background: var(--bg-surface); border: 1px solid #2a3555; border-radius: 4px;

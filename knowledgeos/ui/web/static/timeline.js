@@ -14,6 +14,7 @@ const COLORS = {
 
 // === State ===
 let currentDate = new Date().toISOString().slice(0, 10);
+let groupBy = 'domain'; // 'app' | 'domain'
 let timelineData = null;
 let flatSegments = [];
 let availableDates = [];
@@ -117,7 +118,7 @@ async function fetchTimeline(date) {
     exitSearch();
     closeDetail();
     try {
-        const data = await apiFetch(`/api/timeline?date=${date}`);
+        const data = await apiFetch(`/api/timeline?date=${date}&group_by=${groupBy}`);
         timelineData = data;
         flatSegments = flattenSegments(data.activities || []);
         brushLeft = 0; brushRight = 1; expandedIds.clear();
@@ -673,6 +674,13 @@ function showTooltip(e, text) {
 function hideTooltip() { $tooltip.classList.add('hidden'); }
 
 // === Events ===
+function setGroupBy(mode) {
+    groupBy = mode;
+    $('view-app').classList.toggle('active', mode === 'app');
+    $('view-domain').classList.toggle('active', mode === 'domain');
+    fetchTimeline(currentDate);
+}
+
 function setupEvents() {
     initBrush();
     $datePrev.onclick = () => navigateDate(-1);
@@ -680,6 +688,10 @@ function setupEvents() {
     $dateDisplay.onclick = toggleDateDropdown;
     $detailClose.onclick = closeDetail;
     $errorDismiss.onclick = () => $errorBanner.classList.add('hidden');
+
+    // View toggle
+    $('view-app').onclick = () => setGroupBy('app');
+    $('view-domain').onclick = () => setGroupBy('domain');
 
     $searchInput.addEventListener('input', () => {
         clearTimeout(debounceTimer);
