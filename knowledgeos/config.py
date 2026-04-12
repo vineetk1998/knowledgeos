@@ -52,6 +52,7 @@ DEFAULT_CONFIG: dict = {
         "ocr_fallback_enabled": True,
         "jpeg_quality": 60,
         "retention_days": 30,
+        "persist_after_ocr": False,
     },
     "extraction": {
         "youtube_transcripts": True,

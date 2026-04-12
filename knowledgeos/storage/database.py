@@ -310,6 +310,15 @@ class Database:
             ).fetchall()
         return [row["date"] for row in rows]
 
+    def get_old_screenshots(self, cutoff: str) -> list[dict]:
+        """Return screenshots captured before the cutoff timestamp."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM screenshots WHERE captured_at < ?",
+                (cutoff,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

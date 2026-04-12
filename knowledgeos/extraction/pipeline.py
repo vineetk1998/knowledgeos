@@ -101,12 +101,17 @@ class ExtractionPipeline:
             )
             return
 
-        # Try each registered extractor in order (first match wins)
+        # Try each registered extractor in order (first successful match wins).
+        # If an extractor matches but fails, continue to the next one.
+        any_matched = False
+        last_failed_result: ExtractionResult | None = None
+
         for extractor in self._extractors:
             try:
                 if not extractor.can_handle(segment):
                     continue
 
+                any_matched = True
                 result: ExtractionResult = extractor.extract(segment)
 
                 if result.success:
@@ -118,40 +123,43 @@ class ExtractionPipeline:
                         metadata_json=json.dumps(result.metadata) if result.metadata else None,
                         extraction_status="complete",
                     )
+                    return  # first successful match wins
                 else:
-                    self._db.insert_extraction(
-                        segment_id=segment_id,
-                        content_type=result.content_type,
-                        title=None,
-                        body=None,
-                        metadata_json=json.dumps(result.metadata) if result.metadata else None,
-                        extraction_status="failed",
+                    log.info(
+                        "Extractor %s matched but failed for segment #%d, trying next",
+                        type(extractor).__name__,
+                        segment_id,
                     )
-                return  # first match wins
+                    last_failed_result = result
 
             except Exception:
                 log.error(
-                    "Extractor %s failed on segment #%d",
+                    "Extractor %s raised on segment #%d, trying next",
                     type(extractor).__name__,
                     segment_id,
                     exc_info=True,
                 )
-                self._db.insert_extraction(
-                    segment_id=segment_id,
-                    content_type="metadata_only",
-                    title=None,
-                    body=None,
-                    metadata_json=json.dumps({"error": f"{type(extractor).__name__} raised"}),
-                    extraction_status="failed",
-                )
-                return
+                any_matched = True
 
-        # No extractor matched
-        self._db.insert_extraction(
-            segment_id=segment_id,
-            content_type="metadata_only",
-            title=None,
-            body=None,
-            metadata_json=None,
-            extraction_status="skipped",
-        )
+        if any_matched:
+            # All matching extractors failed
+            content_type = last_failed_result.content_type if last_failed_result else "metadata_only"
+            metadata = last_failed_result.metadata if last_failed_result else {}
+            self._db.insert_extraction(
+                segment_id=segment_id,
+                content_type=content_type,
+                title=None,
+                body=None,
+                metadata_json=json.dumps(metadata) if metadata else None,
+                extraction_status="failed",
+            )
+        else:
+            # No extractor matched at all
+            self._db.insert_extraction(
+                segment_id=segment_id,
+                content_type="metadata_only",
+                title=None,
+                body=None,
+                metadata_json=None,
+                extraction_status="skipped",
+            )

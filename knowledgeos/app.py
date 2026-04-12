@@ -73,6 +73,20 @@ def main() -> None:
     pipeline.register_extractor(OcrExtractor(config))  # lowest priority — fallback
     pipeline.start()
 
+    def _start_cleanup(db, config):
+        import time as _time
+        from knowledgeos.storage.files import cleanup_old_screenshots
+        def _run():
+            while True:
+                try:
+                    cleanup_old_screenshots(db, config)
+                except Exception:
+                    log.error("Screenshot cleanup failed", exc_info=True)
+                _time.sleep(3600)
+        threading.Thread(target=_run, name="screenshot-cleanup", daemon=True).start()
+
+    _start_cleanup(db, config)
+
     hotkey_listener = HotkeyListener(db, config)
     hotkey_listener.start()
 

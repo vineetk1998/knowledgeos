@@ -23,6 +23,7 @@ let selectedActivityId = null;
 let searchMode = false;
 let debounceTimer = null;
 let nowTimer = null;
+let expandedIds = new Set();
 
 // === DOM ===
 const $ = id => document.getElementById(id);
@@ -119,7 +120,7 @@ async function fetchTimeline(date) {
         const data = await apiFetch(`/api/timeline?date=${date}`);
         timelineData = data;
         flatSegments = flattenSegments(data.activities || []);
-        brushLeft = 0; brushRight = 1;
+        brushLeft = 0; brushRight = 1; expandedIds.clear();
         $loading.classList.add('hidden');
         if (!data.activities || data.activities.length === 0) {
             $emptyState.classList.remove('hidden');
@@ -327,6 +328,52 @@ function debouncedSwimlane() {
 }
 
 // === SWIMLANE ===
+
+/** Build a flat list of render rows from hierarchical activities. */
+function buildRenderRows(activities, viewStartMin, viewEndMin) {
+    const rows = [];
+    for (const act of activities) {
+        const visSegs = act.segments.filter(seg => {
+            const s = timeToMinutes(parseTime(seg.start_time));
+            const e = seg.end_time ? timeToMinutes(parseTime(seg.end_time)) : s + 1;
+            return e > viewStartMin && s < viewEndMin;
+        });
+        if (visSegs.length === 0) continue;
+
+        const hasChildren = act.children && act.children.length > 0;
+        const isExpanded = hasChildren && expandedIds.has(act.id);
+
+        rows.push({
+            type: 'parent',
+            act,
+            visibleSegments: visSegs,
+            hasChildren,
+            isExpanded,
+        });
+
+        if (isExpanded) {
+            for (const child of act.children) {
+                const childVisSegs = child.segments.filter(seg => {
+                    const s = timeToMinutes(parseTime(seg.start_time));
+                    const e = seg.end_time ? timeToMinutes(parseTime(seg.end_time)) : s + 1;
+                    return e > viewStartMin && s < viewEndMin;
+                });
+                if (childVisSegs.length > 0) {
+                    rows.push({
+                        type: 'child',
+                        act: child,
+                        parentAct: act,
+                        visibleSegments: childVisSegs,
+                        hasChildren: false,
+                        isExpanded: false,
+                    });
+                }
+            }
+        }
+    }
+    return rows;
+}
+
 function renderSwimlane() {
     if (!timelineData || !timelineData.activities.length) { clearSwimlane(); return; }
     const { time_range, activities } = timelineData;
@@ -339,16 +386,9 @@ function renderSwimlane() {
     const viewEndMin = rangeStartMin + brushRight * totalRangeMin;
     const viewSpanMin = viewEndMin - viewStartMin || 1;
 
-    // Filter activities that have segments in view
-    const visibleActivities = [];
-    for (const act of activities) {
-        const visSegs = act.segments.filter(seg => {
-            const s = timeToMinutes(parseTime(seg.start_time));
-            const e = seg.end_time ? timeToMinutes(parseTime(seg.end_time)) : s + 1;
-            return e > viewStartMin && s < viewEndMin;
-        });
-        if (visSegs.length > 0) visibleActivities.push({ ...act, visibleSegments: visSegs });
-    }
+    // Build flat render rows with expand/collapse
+    const renderRows = buildRenderRows(activities, viewStartMin, viewEndMin);
+    const totalRows = renderRows.length;
 
     // Time axis
     renderSwimlaneTimeAxis(viewStartMin, viewEndMin, viewSpanMin);
@@ -356,25 +396,35 @@ function renderSwimlane() {
     // Labels
     $swimlaneLabels.innerHTML = '';
     const labelsInner = document.createElement('div');
-    labelsInner.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
-    for (const act of visibleActivities) {
+    labelsInner.style.height = (totalRows * ROW_HEIGHT) + 'px';
+    for (const rr of renderRows) {
         const row = document.createElement('div');
-        row.className = 'label-row';
-        row.title = act.label;
-        row.dataset.actId = act.id;
-        row.innerHTML = `<span class="label-dot" style="background:${esc(segColor(act.category))}"></span>` +
-            `<span class="label-text">${esc(act.label)}</span>` +
-            `<span class="label-dur">${formatDuration(act.total_duration_seconds)}</span>`;
+        row.className = 'label-row' + (rr.type === 'child' ? ' child-row' : '');
+        row.title = rr.act.label;
+        row.dataset.actId = rr.act.id;
+
+        let chevronHtml = '';
+        if (rr.hasChildren) {
+            const cls = rr.isExpanded ? 'label-chevron expanded' : 'label-chevron';
+            chevronHtml = `<span class="${cls}" data-parent-id="${esc(rr.act.id)}">&#9654;</span>`;
+        } else if (rr.type === 'parent') {
+            // No children — spacer to keep alignment
+            chevronHtml = '<span class="label-chevron"></span>';
+        }
+
+        row.innerHTML = chevronHtml +
+            `<span class="label-dot" style="background:${esc(segColor(rr.act.category))}"></span>` +
+            `<span class="label-text">${esc(rr.act.label)}</span>` +
+            `<span class="label-dur">${formatDuration(rr.act.total_duration_seconds)}</span>`;
         labelsInner.appendChild(row);
     }
     $swimlaneLabels.appendChild(labelsInner);
 
     // Bars
-    const barsW = $swimlaneBars.clientWidth;
     $swimlaneBars.innerHTML = '';
     const barsInner = document.createElement('div');
     barsInner.style.position = 'relative';
-    barsInner.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
+    barsInner.style.height = (totalRows * ROW_HEIGHT) + 'px';
     barsInner.style.width = '100%';
 
     // Grid lines
@@ -385,15 +435,15 @@ function renderSwimlane() {
         const line = document.createElement('div');
         line.className = 'bar-gridline';
         line.style.left = pct + '%';
-        line.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
+        line.style.height = (totalRows * ROW_HEIGHT) + 'px';
         barsInner.appendChild(line);
     }
 
     // Segment bars
-    visibleActivities.forEach((act, rowIdx) => {
+    renderRows.forEach((rr, rowIdx) => {
         const rowDiv = document.createElement('div');
         rowDiv.className = 'bar-row';
-        for (const seg of act.visibleSegments) {
+        for (const seg of rr.visibleSegments) {
             const s = timeToMinutes(parseTime(seg.start_time));
             const e = seg.end_time ? timeToMinutes(parseTime(seg.end_time)) : s + 1;
             const clampedS = Math.max(s, viewStartMin);
@@ -401,13 +451,13 @@ function renderSwimlane() {
             const leftPct = ((clampedS - viewStartMin) / viewSpanMin) * 100;
             const widthPct = ((clampedE - clampedS) / viewSpanMin) * 100;
             const bar = document.createElement('div');
-            bar.className = 'segment-bar' + (act.id === selectedActivityId ? ' selected' : '');
+            bar.className = 'segment-bar' + (rr.act.id === selectedActivityId ? ' selected' : '');
             bar.style.left = leftPct + '%';
             bar.style.width = Math.max(widthPct, 0.3) + '%';
-            bar.style.background = segColor(act.category);
-            bar.dataset.actId = act.id;
+            bar.style.background = segColor(rr.act.category);
+            bar.dataset.actId = rr.act.id;
             bar.dataset.segId = seg.id;
-            bar.dataset.tip = `${esc(act.label)}\n${formatTime(seg.start_time)}–${seg.end_time ? formatTime(seg.end_time) : 'ongoing'}`;
+            bar.dataset.tip = `${esc(rr.act.label)}\n${formatTime(seg.start_time)}–${seg.end_time ? formatTime(seg.end_time) : 'ongoing'}`;
             rowDiv.appendChild(bar);
         }
         rowDiv.style.top = (rowIdx * ROW_HEIGHT) + 'px';
@@ -426,7 +476,7 @@ function renderSwimlane() {
             const nowLine = document.createElement('div');
             nowLine.className = 'now-line';
             nowLine.style.left = pct + '%';
-            nowLine.style.height = (visibleActivities.length * ROW_HEIGHT) + 'px';
+            nowLine.style.height = (totalRows * ROW_HEIGHT) + 'px';
             barsInner.appendChild(nowLine);
             const dot = document.createElement('div');
             dot.className = 'now-dot';
@@ -489,9 +539,21 @@ function updateNowLine() {
 }
 
 // === Detail Panel ===
+function findActivity(activityId) {
+    if (!timelineData) return null;
+    for (const a of timelineData.activities) {
+        if (a.id === activityId) return a;
+        if (a.children) {
+            const child = a.children.find(c => c.id === activityId);
+            if (child) return child;
+        }
+    }
+    return null;
+}
+
 function showDetail(activityId) {
     if (!timelineData) return;
-    const act = timelineData.activities.find(a => a.id === activityId);
+    const act = findActivity(activityId);
     if (!act) return;
     selectedActivityId = activityId;
     highlightSelected();
@@ -634,8 +696,26 @@ function setupEvents() {
         if (bar) showDetail(bar.dataset.actId);
     });
     $swimlaneLabels.addEventListener('click', e => {
+        // Check if chevron was clicked (or the label row of a parent with children)
+        const chevron = e.target.closest('.label-chevron');
         const row = e.target.closest('.label-row');
-        if (row) showDetail(row.dataset.actId);
+        if (!row) return;
+        const actId = row.dataset.actId;
+
+        // If this row has a chevron with a parent-id, toggle expand/collapse
+        const chevronEl = row.querySelector('.label-chevron[data-parent-id]');
+        if (chevronEl) {
+            if (expandedIds.has(actId)) {
+                expandedIds.delete(actId);
+            } else {
+                expandedIds.add(actId);
+            }
+            renderSwimlane();
+            return;
+        }
+
+        // Otherwise show detail
+        showDetail(actId);
     });
 
     // Tooltip on hover

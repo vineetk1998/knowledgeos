@@ -57,46 +57,72 @@ def _normalize_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
 
 
-def _grouping_key(seg: dict) -> str:
+def _extract_domain(url: str | None) -> str | None:
+    """Parse URL and return netloc with www. stripped. Return None if no URL."""
+    if not url:
+        return None
+    parsed = urlparse(url)
+    netloc = parsed.netloc or ""
+    return netloc.removeprefix("www.") or None
+
+
+def _parent_key(seg: dict) -> str:
+    """Level-1 grouping key: domain/app."""
     if seg.get("is_idle"):
         return "__idle__"
+    bundle = seg.get("app_bundle_id") or ""
+    if _is_browser(bundle):
+        domain = _extract_domain(seg.get("url"))
+        if domain:
+            return f"{bundle}::{domain}"
+        return bundle
+    return bundle
+
+
+def _child_key(seg: dict) -> str | None:
+    """Level-2 grouping key within a parent."""
+    if seg.get("is_idle"):
+        return None
     bundle = seg.get("app_bundle_id") or ""
     if _is_browser(bundle):
         url = seg.get("url")
         if url:
             return f"{bundle}::{_normalize_url(url)}"
-        return f"{bundle}::{seg.get('window_title') or ''}"
+        return None
+    # IDE and other: group by window title
     return f"{bundle}::{seg.get('window_title') or ''}"
 
 
-def _make_label(key: str, seg: dict) -> str:
-    """Build a human-readable label for an activity group."""
+def _make_parent_label(key: str, seg: dict) -> str:
+    """Build a human-readable label for a parent (Level-1) group."""
     if key == "__idle__":
         return "Idle"
-
     bundle = seg.get("app_bundle_id") or ""
+    if _is_browser(bundle) and "::" in key:
+        # key is "{bundle_id}::{domain}" — return just the domain
+        return key.split("::", 1)[1]
+    # Non-browser or browser without URL: app name
+    return seg.get("app_name") or bundle
 
-    # Browser: "{domain}{path}" with www. stripped, path truncated
+
+def _make_child_label(key: str, seg: dict) -> str:
+    """Build a human-readable label for a child (Level-2) group."""
+    bundle = seg.get("app_bundle_id") or ""
     if _is_browser(bundle):
         url = seg.get("url")
         if url:
             parsed = urlparse(url)
-            domain = parsed.netloc.removeprefix("www.")
-            path = parsed.path.rstrip("/")
-            label = f"{domain}{path}"
-            if len(label) > 60:
-                label = label[:57] + "..."
-            return label
+            path = parsed.path.rstrip("/") or "/"
+            if len(path) > 50:
+                path = path[:47] + "..."
+            return path
         return seg.get("window_title") or seg.get("app_name") or bundle
-
-    # IDE: parse "file — project — IDE" (em-dash U+2014)
     if _is_ide(bundle):
         title = seg.get("window_title") or ""
         parts = [p.strip() for p in title.split("\u2014")]
         if len(parts) >= 2:
             return f"{parts[0]} \u2014 {parts[1]}"
         return title or seg.get("app_name") or bundle
-
     # Other
     return seg.get("window_title") or seg.get("app_name") or bundle
 
@@ -128,11 +154,52 @@ def _ceil_30(minutes: int) -> int:
     return math.ceil(minutes / 30) * 30
 
 
+def _pick_extraction(segs: list[dict]) -> dict | None:
+    """Pick the best extraction from a list of raw segments."""
+    best_seg = None
+    complete_seg = None
+    longest_dur = -1.0
+    for s in segs:
+        dur = _segment_duration(s)
+        if dur > longest_dur:
+            longest_dur = dur
+            best_seg = s
+        ext = s.get("extraction")
+        if ext and ext.get("extraction_status") == "complete" and complete_seg is None:
+            complete_seg = s
+
+    target_seg = complete_seg or best_seg
+    if target_seg:
+        ext = target_seg.get("extraction")
+        if ext:
+            return {
+                "content_type": ext.get("content_type"),
+                "title": ext.get("title"),
+                "body": ext.get("body"),
+                "metadata_json": ext.get("metadata_json"),
+            }
+    return None
+
+
+def _build_seg_list(segs: list[dict]) -> list[dict]:
+    """Build the compact segment list for the API response."""
+    return [
+        {
+            "id": s["id"],
+            "start_time": s.get("start_time"),
+            "end_time": s.get("end_time"),
+            "window_title": s.get("window_title"),
+        }
+        for s in segs
+    ]
+
+
 def _group_segments_into_activities(
     segments: list[dict], db: Database
 ) -> dict:
-    """Group segments into activity rows for the swimlane timeline.
+    """Group segments into hierarchical activity rows for the swimlane timeline.
 
+    Two-level grouping: parent (domain/app) with expandable children (pages/files).
     Returns the full response dict with date, time_range, and activities.
     """
     if not segments:
@@ -142,78 +209,85 @@ def _group_segments_into_activities(
             "activities": [],
         }
 
-    # --- Group by key --------------------------------------------------------
-    groups: dict[str, list[dict]] = defaultdict(list)
+    # --- Pass 1: Group by parent_key, then child_key within each parent ------
+    # parent_key -> child_key -> list[raw_segment]
+    parent_groups: dict[str, dict[str | None, list[dict]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    # Keep track of first segment seen per parent for label generation
+    parent_first_seg: dict[str, dict] = {}
+
     for seg in segments:
-        key = _grouping_key(seg)
-        groups[key].append(seg)
+        pk = _parent_key(seg)
+        ck = _child_key(seg)
+        parent_groups[pk][ck].append(seg)
+        if pk not in parent_first_seg:
+            parent_first_seg[pk] = seg
 
-    # --- Build activity dicts ------------------------------------------------
+    # --- Pass 2: Build activity dicts with children --------------------------
     activities: list[dict] = []
-    for key, segs in groups.items():
-        # Sort segments by start_time
-        segs.sort(key=lambda s: s.get("start_time") or "")
+    for pk, children_map in parent_groups.items():
+        first_seg = parent_first_seg[pk]
+        bundle = first_seg.get("app_bundle_id") or ""
+        is_idle = bool(first_seg.get("is_idle"))
 
-        first = segs[0]
-        bundle = first.get("app_bundle_id") or ""
-        is_idle = bool(first.get("is_idle"))
+        # Collect ALL segments across all children for the parent
+        all_parent_segs: list[dict] = []
+        for child_segs in children_map.values():
+            all_parent_segs.extend(child_segs)
+        all_parent_segs.sort(key=lambda s: s.get("start_time") or "")
 
-        # Total duration
-        total_dur = sum(_segment_duration(s) for s in segs)
+        total_dur = sum(_segment_duration(s) for s in all_parent_segs)
 
-        # Segments list for output
-        seg_list = [
-            {
-                "id": s["id"],
-                "start_time": s.get("start_time"),
-                "end_time": s.get("end_time"),
-                "window_title": s.get("window_title"),
-            }
-            for s in segs
-        ]
+        # Build children array
+        children: list[dict] = []
+        unique_child_keys = [ck for ck in children_map if ck is not None]
 
-        # Extraction: prefer the longest segment, or first with extraction_status complete
-        best_seg = None
-        complete_seg = None
-        longest_dur = -1.0
-        for s in segs:
-            dur = _segment_duration(s)
-            if dur > longest_dur:
-                longest_dur = dur
-                best_seg = s
-            ext = s.get("extraction")
-            if ext and ext.get("extraction_status") == "complete" and complete_seg is None:
-                complete_seg = s
+        # Only build children if >1 unique child key and not idle
+        if len(unique_child_keys) > 1 and not is_idle:
+            for ck in unique_child_keys:
+                child_segs = children_map[ck]
+                child_segs.sort(key=lambda s: s.get("start_time") or "")
+                child_first = child_segs[0]
+                child_dur = sum(_segment_duration(s) for s in child_segs)
+                children.append(
+                    {
+                        "id": ck,
+                        "label": _make_child_label(ck, child_first),
+                        "app_name": child_first.get("app_name"),
+                        "app_bundle_id": child_first.get("app_bundle_id") or "",
+                        "category": _categorize(
+                            child_first.get("app_bundle_id") or "", False
+                        ),
+                        "total_duration_seconds": int(child_dur),
+                        "segments": _build_seg_list(child_segs),
+                        "extraction": _pick_extraction(child_segs),
+                    }
+                )
+            # Sort children by first segment start_time
+            children.sort(
+                key=lambda c: c["segments"][0]["start_time"] if c["segments"] else ""
+            )
 
-        extraction = None
-        target_seg = complete_seg or best_seg
-        if target_seg:
-            ext = target_seg.get("extraction")
-            if ext:
-                extraction = {
-                    "content_type": ext.get("content_type"),
-                    "title": ext.get("title"),
-                    "body": ext.get("body"),
-                    "metadata_json": ext.get("metadata_json"),
-                }
+        activity: dict = {
+            "id": pk,
+            "label": _make_parent_label(pk, first_seg),
+            "app_name": first_seg.get("app_name"),
+            "app_bundle_id": bundle,
+            "category": _categorize(bundle, is_idle),
+            "total_duration_seconds": int(total_dur),
+            "segments": _build_seg_list(all_parent_segs),
+            "extraction": _pick_extraction(all_parent_segs),
+        }
+        if children:
+            activity["children"] = children
 
-        activities.append(
-            {
-                "id": key,
-                "label": _make_label(key, first),
-                "app_name": first.get("app_name"),
-                "app_bundle_id": bundle,
-                "category": _categorize(bundle, is_idle),
-                "total_duration_seconds": int(total_dur),
-                "segments": seg_list,
-                "extraction": extraction,
-            }
-        )
+        activities.append(activity)
 
     # --- Sort: by first segment start_time, idle always last -----------------
     def _sort_key(act: dict) -> tuple:
         is_idle = 1 if act["category"] == "idle" else 0
-        first_start = act["segments"][0]["start_time"] or ""
+        first_start = act["segments"][0]["start_time"] or "" if act["segments"] else ""
         return (is_idle, first_start)
 
     activities.sort(key=_sort_key)
@@ -221,14 +295,12 @@ def _group_segments_into_activities(
     # --- Compute time_range --------------------------------------------------
     all_starts = [
         _parse_time(s.get("start_time"))
-        for seg_group in groups.values()
-        for s in seg_group
+        for s in segments
         if s.get("start_time")
     ]
     all_ends = [
         _parse_time(s.get("end_time"))
-        for seg_group in groups.values()
-        for s in seg_group
+        for s in segments
         if s.get("end_time")
     ]
 
@@ -236,12 +308,18 @@ def _group_segments_into_activities(
     latest = max(all_ends) if all_ends else None
 
     if earliest and latest:
+        # Convert to local time for display
+        earliest_local = earliest.astimezone()
+        latest_local = latest.astimezone()
         # 30 min before earliest, floored to 30-min boundary
-        start_minutes = earliest.hour * 60 + earliest.minute - 30
+        start_minutes = earliest_local.hour * 60 + earliest_local.minute - 30
         start_minutes = max(0, _floor_30(start_minutes))
         # 30 min after latest, ceiled to 30-min boundary
-        end_minutes = latest.hour * 60 + latest.minute + 30
+        end_minutes = latest_local.hour * 60 + latest_local.minute + 30
         end_minutes = min(24 * 60, _ceil_30(end_minutes))
+        # Ensure end > start
+        if end_minutes <= start_minutes:
+            end_minutes = min(start_minutes + 60, 24 * 60)
         range_start = f"{start_minutes // 60:02d}:{start_minutes % 60:02d}"
         range_end = f"{end_minutes // 60:02d}:{end_minutes % 60:02d}"
     else:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from knowledgeos.capture.screenshot import capture_screenshot
 from knowledgeos.extraction.base import BaseExtractor, ExtractionResult
@@ -19,13 +20,6 @@ class OcrExtractor(BaseExtractor):
     would not be useful (e.g. ``localhost``, dynamic web apps).
     """
 
-    # Domains where article / transcript extraction is unlikely to help.
-    _SKIP_URL_DOMAINS: frozenset[str] = frozenset({
-        "localhost",
-        "127.0.0.1",
-        "0.0.0.0",
-    })
-
     def __init__(self, config: dict) -> None:
         self._config = config
 
@@ -34,30 +28,21 @@ class OcrExtractor(BaseExtractor):
     # ------------------------------------------------------------------
 
     def can_handle(self, segment: dict) -> bool:
-        """Return True when OCR is the best available extraction method."""
-        try:
-            if segment.get("is_idle") or segment.get("is_excluded"):
-                return False
+        """Return True when OCR fallback should be attempted.
 
-            screenshots_cfg = self._config.get("screenshots", {})
-            if not screenshots_cfg.get("ocr_fallback_enabled", False):
-                return False
-
-            url = segment.get("url")
-            if url:
-                domain = segment.get("url_domain", "")
-                # If the segment has a "real" URL that other extractors can
-                # handle, defer to them.
-                if domain and domain not in self._SKIP_URL_DOMAINS:
-                    return False
-
-            return True
-        except Exception:
-            log.warning("OcrExtractor.can_handle failed", exc_info=True)
+        Since OCR is registered last in the pipeline, it only runs after
+        all other extractors have failed.  Just check non-idle, non-excluded,
+        and ocr_fallback_enabled.
+        """
+        if segment.get("is_idle") or segment.get("is_excluded"):
             return False
+        if not self._config.get("screenshots", {}).get("ocr_fallback_enabled", False):
+            return False
+        return True
 
     def extract(self, segment: dict) -> ExtractionResult:
         """Take a screenshot, OCR it, and return the text."""
+        result = None
         try:
             segment_id: int = segment.get("id", 0)
 
@@ -100,7 +85,7 @@ class OcrExtractor(BaseExtractor):
                 segment_id,
             )
 
-            return ExtractionResult(
+            extraction = ExtractionResult(
                 content_type="ocr",
                 title=segment.get("window_title"),
                 body=body,
@@ -114,8 +99,27 @@ class OcrExtractor(BaseExtractor):
                 },
                 success=bool(body),
             )
+
+            persist = self._config.get("screenshots", {}).get("persist_after_ocr", False)
+            if not persist and result.abs_path:
+                try:
+                    Path(result.abs_path).unlink(missing_ok=True)
+                    log.debug("Deleted screenshot after OCR: %s", result.abs_path)
+                except Exception:
+                    log.warning("Failed to delete screenshot: %s", result.abs_path, exc_info=True)
+
+            return extraction
         except Exception:
             log.warning("OCR extraction failed for segment", exc_info=True)
+
+            persist = self._config.get("screenshots", {}).get("persist_after_ocr", False)
+            if not persist and result is not None and result.abs_path:
+                try:
+                    Path(result.abs_path).unlink(missing_ok=True)
+                    log.debug("Deleted screenshot after OCR: %s", result.abs_path)
+                except Exception:
+                    log.warning("Failed to delete screenshot: %s", result.abs_path, exc_info=True)
+
             return ExtractionResult(
                 content_type="ocr",
                 title=segment.get("window_title"),

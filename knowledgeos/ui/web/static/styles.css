@@ -173,6 +173,16 @@ body {
 }
 .label-dur { font-size: 9px; color: var(--text-muted); flex-shrink: 0; }
 
+/* Hierarchical grouping: chevron and child rows */
+.label-chevron {
+    width: 12px; flex-shrink: 0; font-size: 8px; color: var(--text-muted);
+    transition: transform 0.15s ease; cursor: pointer; text-align: center;
+}
+.label-chevron.expanded { transform: rotate(90deg); }
+.label-row.child-row { padding-left: 28px; }
+.label-row.child-row .label-text { font-size: 9px; color: var(--text-muted); }
+.label-row.child-row .label-dot { width: 4px; height: 4px; }
+
 #swimlane-bars {
     grid-column: 2; grid-row: 2;
     overflow: auto; position: relative;
